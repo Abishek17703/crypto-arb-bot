@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check Python Syntax
-        run: python3 -m py_compile tokyo_engine/telemetry_sync.py tokyo_engine/instant_pause.py
+        run: python3 -m py_compile tokyo_engine/telemetry_sync.py tokyo_engine/instant_pause.py tokyo_engine/breakout_8h_cloud.py
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -76,16 +76,19 @@ jobs:
           SSM_JSON=$(jq -nc --arg sha "$GITHUB_SHA" '{commands:[
             "set -e",
             "sudo mkdir -p /opt/crypto-arb-bot/_legacy_archive_do_not_access",
-            "for p in /opt/crypto-arb-bot/*; do b=$(basename \"$p\"); case \"$b\" in telemetry_sync.py|lighter_go_bot|arena_go|tick_collector_go|ticks|dn_trades_history.json|forward_arena_state.json|live_arena_state.json|_legacy_archive_do_not_access) ;; *) sudo mv \"$p\" /opt/crypto-arb-bot/_legacy_archive_do_not_access/ 2>/dev/null || true ;; esac; done",
+            "for p in /opt/crypto-arb-bot/*; do b=$(basename \"$p\"); case \"$b\" in telemetry_sync.py|breakout_8h_cloud.py|breakout_8h_state.json|lighter_go_bot|arena_go|tick_collector_go|ticks|dn_trades_history.json|forward_arena_state.json|live_arena_state.json|_legacy_archive_do_not_access) ;; *) sudo mv \"$p\" /opt/crypto-arb-bot/_legacy_archive_do_not_access/ 2>/dev/null || true ;; esac; done",
             ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/tokyo_engine/telemetry_sync.py -o /tmp/telemetry_sync_new.py"),
-            "sudo python3 -m py_compile /tmp/telemetry_sync_new.py",
+            ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/tokyo_engine/breakout_8h_cloud.py -o /tmp/breakout_8h_cloud_new.py"),
+            "sudo python3 -m py_compile /tmp/telemetry_sync_new.py /tmp/breakout_8h_cloud_new.py",
             "sudo systemctl stop tokyo-telemetry.service || true",
             "sudo pkill -9 -f 'python3.*[t]elemetry_sync' || true",
+            "sudo pkill -15 -f 'breakout_8h_cloud.py' || true",
             "sudo pkill -9 -f '/opt/crypto-arb-bot/arena_go' || true",
             "sudo pkill -15 -f '/opt/crypto-arb-bot/tick_collector_go' || true",
             "sudo pkill -15 -f '/opt/crypto-arb-bot/lighter_go_bot' || true",
             "sleep 1",
             "sudo mv /tmp/telemetry_sync_new.py /opt/crypto-arb-bot/telemetry_sync.py && sudo chmod +x /opt/crypto-arb-bot/telemetry_sync.py",
+            "sudo mv /tmp/breakout_8h_cloud_new.py /opt/crypto-arb-bot/breakout_8h_cloud.py && sudo chmod +x /opt/crypto-arb-bot/breakout_8h_cloud.py",
             "sudo curl -fsSL https://github.com/Abishek17703/crypto-arb-bot/releases/download/lighter-go-latest/lighter_go_bot -o /opt/crypto-arb-bot/lighter_go_bot.tmp && sudo mv /opt/crypto-arb-bot/lighter_go_bot.tmp /opt/crypto-arb-bot/lighter_go_bot && sudo chmod +x /opt/crypto-arb-bot/lighter_go_bot",
             "sudo curl -fsSL https://github.com/Abishek17703/crypto-arb-bot/releases/download/lighter-go-latest/arena_go -o /opt/crypto-arb-bot/arena_go.tmp && sudo mv /opt/crypto-arb-bot/arena_go.tmp /opt/crypto-arb-bot/arena_go && sudo chmod +x /opt/crypto-arb-bot/arena_go",
             "sudo curl -fsSL https://github.com/Abishek17703/crypto-arb-bot/releases/download/lighter-go-latest/tick_collector_go -o /opt/crypto-arb-bot/tick_collector_go.tmp && sudo mv /opt/crypto-arb-bot/tick_collector_go.tmp /opt/crypto-arb-bot/tick_collector_go && sudo chmod +x /opt/crypto-arb-bot/tick_collector_go",

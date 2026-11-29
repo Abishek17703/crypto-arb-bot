@@ -30,6 +30,9 @@ TICK_GO_BIN = "/opt/crypto-arb-bot/tick_collector_go"
 TICK_DIR = "/opt/crypto-arb-bot/ticks"
 TICK_LOG_PATH = "/tmp/tick_collector.log"
 TICK_MANIFEST_KEY = "ticks/manifest.json"
+BREAKOUT_8H_BIN = "/opt/crypto-arb-bot/breakout_8h_cloud.py"
+BREAKOUT_8H_STATE_PATH = "/opt/crypto-arb-bot/breakout_8h_state.json"
+BREAKOUT_8H_LOG_PATH = "/tmp/breakout_8h_cloud.log"
 ARENA_JSON_PATH = "/tmp/forward_arena.json"
 LIVE_ARENA_JSON_PATH = "/tmp/live_arena.json"
 ASTER_ACCT_JSON_PATH = "/tmp/aster_acct.json"
@@ -257,6 +260,18 @@ def ensure_tick_collector_running():
             os.makedirs(TICK_DIR, exist_ok=True)
             with open(TICK_LOG_PATH, "a", encoding="utf-8", errors="replace") as tf:
                 subprocess.Popen([TICK_GO_BIN], stdout=tf, stderr=subprocess.STDOUT)
+        except Exception:
+            pass
+
+
+def ensure_breakout_8h_running():
+    if not os.path.exists(BREAKOUT_8H_BIN):
+        return
+    r = subprocess.run(["pgrep", "-f", "/opt/crypto-arb-bot/breakout_8h_cloud.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        try:
+            with open(BREAKOUT_8H_LOG_PATH, "a", encoding="utf-8", errors="replace") as bf:
+                subprocess.Popen(["/usr/bin/python3", BREAKOUT_8H_BIN], stdout=bf, stderr=subprocess.STDOUT)
         except Exception:
             pass
 
@@ -546,6 +561,7 @@ def main():
                 last_proc_chk = now
                 ensure_arena_running()
                 ensure_tick_collector_running()
+                ensure_breakout_8h_running()
                 if not state["user_paused"] and os.path.exists(PAUSE_FLAG_PATH) and not is_go_bot_running():
                     state["user_paused"] = True
                     append_log("[TELEMETRY] Detected local pause flag exit from Go engine; keeping paused.")
@@ -612,6 +628,7 @@ def main():
                 arena_obj = read_json_safe(ARENA_JSON_PATH)
                 live_arena_obj = read_json_safe(LIVE_ARENA_JSON_PATH)
                 aster_acct_obj = read_json_safe(ASTER_ACCT_JSON_PATH)
+                breakout_8h_obj = read_json_safe(BREAKOUT_8H_STATE_PATH)
 
                 payload = {
                     "ts": int(now * 1000),
@@ -630,6 +647,7 @@ def main():
                     "forwardArena": arena_obj,
                     "liveArena": live_arena_obj,
                     "tickCollector": state.get("tick_manifest"),
+                    "breakout8h": breakout_8h_obj,
                     "pauseControlUrl": pause_url,
                     "pauseControlPost": pause_post,
                     "hftTest": {
