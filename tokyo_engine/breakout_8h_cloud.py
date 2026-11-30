@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""24/7 Cloud Paper Auto-Trader for Breakout $33 Pro (BTC, ETH, BNB, UNI | 8h 20-bar Breakout + Vol + Footprint)."""
+"""24/7 Cloud Paper Auto-Trader for Breakout $33 Pro (BTC, ETH, BNB, UNI, AAVE | 8h 20-bar Breakout + Vol + Footprint)."""
 import json
 import os
 import time
@@ -7,7 +7,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 STATE_PATH = "/opt/crypto-arb-bot/breakout_8h_state.json"
-COINS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "UNIUSDT"]
+COINS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "UNIUSDT", "AAVEUSDT"]
 
 FEE_PRO = 33.0
 SIZE = 5000.0
@@ -71,7 +71,19 @@ def load_state():
     if os.path.exists(STATE_PATH):
         try:
             with open(STATE_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                st = json.load(f)
+            # Auto-initialize any newly added coin slots while preserving existing history
+            slots = st.setdefault("slots", {})
+            for s in COINS:
+                if s not in slots:
+                    slots[s] = init_slot(s)
+                    st["wallet_cash"] = round(float(st.get("wallet_cash", 0.0)) - FEE_PRO, 2)
+                    st["total_tickets"] = int(st.get("total_tickets", 0)) + 1
+                    st.setdefault("events", []).insert(0, {
+                        "ts": fmt_ts(time.time())["ist"],
+                        "msg": f"Added {s} as staggered $33 Pro slot (-$33).",
+                    })
+            return st
         except Exception:
             pass
     now = time.time()
@@ -80,8 +92,8 @@ def load_state():
         "started": fmt_ts(now),
         "last_tick": fmt_ts(now),
         "start_wallet": 500.0,
-        "wallet_cash": 500.0 - 4 * FEE_PRO,
-        "total_tickets": 4,
+        "wallet_cash": 500.0 - len(COINS) * FEE_PRO,
+        "total_tickets": len(COINS),
         "total_passes": 0,
         "total_withdrawn": 0.0,
         "market": {},
@@ -90,7 +102,7 @@ def load_state():
         "events": [
             {
                 "ts": fmt_ts(now)["ist"],
-                "msg": "Started 24/7 Cloud Auto-Trader on AWS Tokyo EC2: 4 staggered $33 Pro slots (BTC, ETH, BNB, UNI) from $500 wallet (-$132).",
+                "msg": f"Started 24/7 Cloud Auto-Trader on AWS Tokyo EC2: {len(COINS)} staggered $33 Pro slots ({', '.join(c.replace('USDT','') for c in COINS)}) from $500 wallet (-${int(len(COINS)*FEE_PRO)}).",
             }
         ],
     }
