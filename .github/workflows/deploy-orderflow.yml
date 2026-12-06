@@ -24,18 +24,20 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-1
 
-      - name: Ensure EC2 Running, Permanent Elastic IP & Open HTTPS Ports
+      - name: Discover Live Tokyo EC2, Permanent Elastic IP & Open HTTPS Ports
         id: net
         run: |
           set -e
-          INST_ID="i-046fed60c07b7a799"
-          STATE=$(aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].State.Name" --output text)
-          echo "EC2_INITIAL_STATE=$STATE"
-          if [ "$STATE" = "stopped" ]; then
-            aws ec2 start-instances --instance-ids "$INST_ID" >/dev/null
-            aws ec2 wait instance-running --instance-ids "$INST_ID"
-            echo "Started EC2 $INST_ID"
+          echo "=== All EC2 instances in ap-northeast-1 ==="
+          aws ec2 describe-instances --query "Reservations[].Instances[].[InstanceId,State.Name,InstanceType,PublicIpAddress,Tags[?Key=='Name'].Value|[0]]" --output table
+          echo "=== All SSM managed instances ==="
+          aws ssm describe-instance-information --query "InstanceInformationList[].[InstanceId,PingStatus,IPAddress,PlatformName]" --output table
+          INST_ID=$(aws ssm describe-instance-information --query "InstanceInformationList[?PingStatus=='Online'].InstanceId | [0]" --output text)
+          if [ -z "$INST_ID" ] || [ "$INST_ID" = "None" ]; then
+            echo "ERROR: No Online SSM instance found in ap-northeast-1!"
+            exit 1
           fi
+          echo "SELECTED_INST_ID=$INST_ID"
           EIP=$(aws ec2 describe-addresses --filters "Name=instance-id,Values=$INST_ID" --query "Addresses[0].PublicIp" --output text)
           if [ -z "$EIP" ] || [ "$EIP" = "None" ]; then
             ALLOC_ID=$(aws ec2 allocate-address --domain vpc --query "AllocationId" --output text)
@@ -48,22 +50,8 @@ jobs:
           SG_ID=$(aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].SecurityGroups[0].GroupId" --output text)
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 80 --cidr 0.0.0.0/0 2>/dev/null || true
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 443 --cidr 0.0.0.0/0 2>/dev/null || true
-          PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "None")
-          echo "SSM Initial Ping: $PING"
-          if [ "$PING" != "Online" ]; then
-            echo "SSM not online ($PING) -> rebooting EC2 $INST_ID..."
-            aws ec2 reboot-instances --instance-ids "$INST_ID"
-            sleep 35
-          fi
-          echo "Waiting for SSM Online..."
-          for i in $(seq 1 30); do
-            PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "None")
-            echo "SSM Ping $i: $PING"
-            [ "$PING" = "Online" ] && break
-            sleep 5
-          done
-          [ "$PING" = "Online" ] || { echo "SSM still offline ($PING)"; exit 1; }
           DOMAIN="orderflow.${EIP//./-}.sslip.io"
+          echo "inst_id=$INST_ID" >> "$GITHUB_OUTPUT"
           echo "eip=$EIP" >> "$GITHUB_OUTPUT"
           echo "domain=$DOMAIN" >> "$GITHUB_OUTPUT"
           echo "PERMANENT_URL=https://$DOMAIN"
@@ -71,7 +59,7 @@ jobs:
       - name: Deploy OrderFlow Pro + Caddy Auto-HTTPS via SSM
         run: |
           set -e
-          INST_ID="i-046fed60c07b7a799"
+          INST_ID="${{ steps.net.outputs.inst_id }}"
           DOMAIN="${{ steps.net.outputs.domain }}"
           SSM_JSON=$(jq -nc --arg sha "$GITHUB_SHA" --arg dom "$DOMAIN" '{commands:[
             ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/orderflow_pro/install_ec2.sh -o /tmp/of_install.sh"),
