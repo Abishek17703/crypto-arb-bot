@@ -89,6 +89,7 @@ class IncomingCallActivity : AppCompatActivity() {
         callerName = intent.getStringExtra(EXTRA_CALLER) ?: "Appa"
         notifId = intent.getIntExtra(EXTRA_NOTIF_ID, 900)
         redialCount = intent.getIntExtra(EXTRA_REDIAL_COUNT, 0)
+        cancelNotif()
 
         setContentView(buildVivoIncomingCallScreen(callerName))
         startRinging()
@@ -151,11 +152,11 @@ class IncomingCallActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
 
-        // 1. Exact Top Header (~14% from top: bold name, number + Tamil Nadu Mobile Telephony, [VoLTE] SIM 1 Incoming call)
+        // 1. Exact Top Header (~15% from top matching Funtouch OS)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24f), dp(116f), dp(24f), 0)
+            setPadding(dp(24f), dp(128f), dp(24f), 0)
         }
 
         val nameTv = TextView(this).apply {
@@ -222,7 +223,7 @@ class IncomingCallActivity : AppCompatActivity() {
         }
         declineBox.addView(
             ImageView(this).apply { setImageResource(R.drawable.ic_vivo_decline) },
-            LinearLayout.LayoutParams(dp(44f), dp(26f))
+            LinearLayout.LayoutParams(dp(50f), dp(25f))
         )
         declineBox.addView(
             View(this).apply {
@@ -231,14 +232,14 @@ class IncomingCallActivity : AppCompatActivity() {
                     cornerRadius = dpf(2f)
                 }
             },
-            LinearLayout.LayoutParams(dp(16f), dp(2.8f)).apply { topMargin = dp(4f) }
+            LinearLayout.LayoutParams(dp(18f), dp(3f)).apply { topMargin = dp(2f) }
         )
         centerStack.addView(declineBox)
 
         // Top subtle curved arc
         centerStack.addView(
             CurvedArcView(this, true),
-            LinearLayout.LayoutParams(dp(34f), dp(12f)).apply { topMargin = dp(18f); bottomMargin = dp(8f) }
+            LinearLayout.LayoutParams(dp(34f), dp(11f)).apply { topMargin = dp(18f); bottomMargin = dp(8f) }
         )
 
         // Draggable Crisp White Hollow Ring
@@ -246,7 +247,7 @@ class IncomingCallActivity : AppCompatActivity() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.TRANSPARENT)
-                setStroke(dp(5f), Color.WHITE)
+                setStroke(dp(5.5f), Color.WHITE)
             }
         }
         val maxSlide = dpf(76f)
@@ -294,7 +295,7 @@ class IncomingCallActivity : AppCompatActivity() {
         }
         answerBox.addView(
             ImageView(this).apply { setImageResource(R.drawable.ic_vivo_answer) },
-            LinearLayout.LayoutParams(dp(38f), dp(38f))
+            LinearLayout.LayoutParams(dp(44f), dp(40f))
         )
         answerBox.addView(
             View(this).apply {
@@ -303,7 +304,7 @@ class IncomingCallActivity : AppCompatActivity() {
                     cornerRadius = dpf(2f)
                 }
             },
-            LinearLayout.LayoutParams(dp(16f), dp(2.8f)).apply { topMargin = dp(2f) }
+            LinearLayout.LayoutParams(dp(18f), dp(3f)).apply { topMargin = dp(1f) }
         )
         centerStack.addView(answerBox)
 
@@ -312,19 +313,22 @@ class IncomingCallActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         )
 
-        // 3. Bottom Corners: Reminder (left) & Reply (right)
+        // 3. Bottom Corners: Reminder (left) & Reply (right) — fixed explicit width so labels NEVER clip!
         val bottomCorners = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(38f), 0, dp(38f), dp(46f))
+            setPadding(dp(22f), 0, dp(22f), dp(46f))
         }
         fun makeCornerItem(iconRes: Int, label: String): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(ImageView(this@IncomingCallActivity).apply { setImageResource(iconRes) }, LinearLayout.LayoutParams(dp(24f), dp(24f)))
+            layoutParams = LinearLayout.LayoutParams(dp(96f), LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(ImageView(this@IncomingCallActivity).apply { setImageResource(iconRes) }, LinearLayout.LayoutParams(dp(26f), dp(26f)))
             addView(TextView(this@IncomingCallActivity).apply {
                 text = label
-                setTextColor(Color.argb(165, 255, 255, 255))
-                textSize = 12f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setTextColor(Color.argb(175, 255, 255, 255))
+                textSize = 12.5f
                 setPadding(0, dp(5f), 0, 0)
             })
         }

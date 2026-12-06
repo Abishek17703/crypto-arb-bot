@@ -1,5 +1,6 @@
 package com.abish.breakoutalerts
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,9 +8,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -22,7 +22,7 @@ class AlertForegroundService : Service() {
 
     companion object {
         const val CH_STATUS = "breakout_status_ch"
-        const val CH_CALL_ALERTS = "breakout_caller_alerts_v2"
+        const val CH_CALL_ALERTS = "breakout_caller_alerts_v3"
         const val ACTION_TEST_CALL = "com.abish.breakoutalerts.TEST_CALL"
         const val ACTION_DECLINE_REDIAL = "com.abish.breakoutalerts.DECLINE_REDIAL"
         const val FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json"
@@ -90,20 +90,14 @@ class AlertForegroundService : Service() {
         }
         nm.createNotificationChannel(statusCh)
 
-        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        val audioAttr = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
         val callCh = NotificationChannel(
             CH_CALL_ALERTS,
             "Incoming Call Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Incoming call style alerts using your default caller ringtone"
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0, 900, 900)
-            setSound(ringUri, audioAttr)
+            description = "Full-screen incoming call wake alerts"
+            setSound(null, null)
+            enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(callCh)
@@ -118,8 +112,8 @@ class AlertForegroundService : Service() {
 
     private fun buildStatusNotif(sub: String): Notification {
         return NotificationCompat.Builder(this, CH_STATUS)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("Breakout Alerts · Live")
+            .setSmallIcon(R.drawable.ic_bell_notif)
+            .setContentTitle("Breakout")
             .setContentText(sub)
             .setOngoing(true)
             .setContentIntent(openAppIntent())
@@ -133,6 +127,17 @@ class AlertForegroundService : Service() {
             putExtra(IncomingCallActivity.EXTRA_NOTIF_ID, notifId)
             putExtra(IncomingCallActivity.EXTRA_REDIAL_COUNT, redialCount)
         }
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val screenAwakeAndUnlocked = pm.isInteractive && !km.isKeyguardLocked
+
+        if (screenAwakeAndUnlocked) {
+            try {
+                startActivity(callIntent)
+                return
+            } catch (_: Exception) {}
+        }
+
         val fullScreenPi = PendingIntent.getActivity(
             this,
             notifId,
@@ -140,17 +145,15 @@ class AlertForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         val notif = NotificationCompat.Builder(this, CH_CALL_ALERTS)
-            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setSmallIcon(R.drawable.ic_bell_notif)
             .setContentTitle(caller)
             .setContentText("Incoming call")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setSound(ringUri)
+            .setSilent(true)
             .setAutoCancel(true)
-            .setOngoing(false)
             .setTimeoutAfter(35_000L)
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
