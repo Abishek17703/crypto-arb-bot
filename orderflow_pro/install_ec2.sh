@@ -15,6 +15,7 @@ mv /opt/orderflow-pro/server.py.new /opt/orderflow-pro/server.py
 mv /opt/orderflow-pro/index.html.new /opt/orderflow-pro/index.html
 
 echo "[2/5] Setting up Python venv..."
+pkill -f "caddyserver.com" || true
 if [ ! -x /opt/orderflow-pro/venv/bin/python ]; then
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq || true
@@ -26,7 +27,9 @@ if [ ! -x /opt/orderflow-pro/venv/bin/python ]; then
   fi
   python3 -m venv /opt/orderflow-pro/venv
 fi
-/opt/orderflow-pro/venv/bin/pip install -q --upgrade fastapi uvicorn aiohttp websockets
+if ! /opt/orderflow-pro/venv/bin/python -c "import fastapi, uvicorn, aiohttp, websockets" 2>/dev/null; then
+  /opt/orderflow-pro/venv/bin/pip install --prefer-binary --no-cache-dir -q fastapi uvicorn aiohttp websockets
+fi
 
 echo "[3/5] Installing orderflow-pro.service..."
 cat >/etc/systemd/system/orderflow-pro.service <<'UNIT'
@@ -53,17 +56,20 @@ systemctl enable orderflow-pro.service
 systemctl restart orderflow-pro.service
 
 echo "[4/5] Installing Caddy for permanent HTTPS (${DOMAIN})..."
-if ! command -v caddy >/dev/null 2>&1; then
+if [ ! -x /usr/local/bin/caddy ]; then
   ARCH="$(uname -m)"
   if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
     CA="arm64"
   else
     CA="amd64"
   fi
-  curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=${CA}" -o /usr/local/bin/caddy
+  curl -fsSL --max-time 45 "https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_${CA}.tar.gz" -o /tmp/caddy.tar.gz
+  tar -xzf /tmp/caddy.tar.gz -C /tmp caddy
+  mv /tmp/caddy /usr/local/bin/caddy
   chmod +x /usr/local/bin/caddy
+  rm -f /tmp/caddy.tar.gz
 fi
-CADDY_BIN="$(command -v caddy)"
+CADDY_BIN="/usr/local/bin/caddy"
 mkdir -p /etc/caddy /var/lib/caddy
 
 cat >/etc/caddy/Caddyfile <<CADDY
