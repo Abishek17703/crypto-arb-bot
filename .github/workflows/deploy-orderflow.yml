@@ -24,11 +24,18 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-1
 
-      - name: Ensure Permanent Elastic IP & Open HTTPS Ports
+      - name: Ensure EC2 Running, Permanent Elastic IP & Open HTTPS Ports
         id: net
         run: |
           set -e
           INST_ID="i-046fed60c07b7a799"
+          STATE=$(aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].State.Name" --output text)
+          echo "EC2_INITIAL_STATE=$STATE"
+          if [ "$STATE" = "stopped" ]; then
+            aws ec2 start-instances --instance-ids "$INST_ID" >/dev/null
+            aws ec2 wait instance-running --instance-ids "$INST_ID"
+            echo "Started EC2 $INST_ID"
+          fi
           EIP=$(aws ec2 describe-addresses --filters "Name=instance-id,Values=$INST_ID" --query "Addresses[0].PublicIp" --output text)
           if [ -z "$EIP" ] || [ "$EIP" = "None" ]; then
             ALLOC_ID=$(aws ec2 allocate-address --domain vpc --query "AllocationId" --output text)
@@ -41,6 +48,14 @@ jobs:
           SG_ID=$(aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].SecurityGroups[0].GroupId" --output text)
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 80 --cidr 0.0.0.0/0 2>/dev/null || true
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 443 --cidr 0.0.0.0/0 2>/dev/null || true
+          echo "Waiting for SSM Online..."
+          for i in $(seq 1 30); do
+            PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "None")
+            echo "SSM Ping $i: $PING"
+            [ "$PING" = "Online" ] && break
+            sleep 5
+          done
+          [ "$PING" = "Online" ] || { echo "SSM still offline ($PING)"; exit 1; }
           DOMAIN="orderflow.${EIP//./-}.sslip.io"
           echo "eip=$EIP" >> "$GITHUB_OUTPUT"
           echo "domain=$DOMAIN" >> "$GITHUB_OUTPUT"

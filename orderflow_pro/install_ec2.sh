@@ -3,6 +3,7 @@ set -euo pipefail
 
 SHA="${1:?missing sha}"
 DOMAIN="${2:?missing domain}"
+touch /tmp/lighter_pause.flag
 BASE_URL="https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/${SHA}/orderflow_pro"
 
 echo "[1/5] Downloading OrderFlow Pro (${SHA:0:7})..."
