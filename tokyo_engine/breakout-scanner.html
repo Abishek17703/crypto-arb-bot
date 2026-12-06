@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#05080f">
+<title>Breakout Alerts · 24/7 Cloud</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: #05080f; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; padding: 12px 12px 60px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .title { font-size: 16px; font-weight: 900; color: #fde047; letter-spacing: 0.4px; }
+  .sub { font-size: 11px; color: #94a3b8; }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .pill { padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 800; background: #0f172a; border: 1px solid #1e293b; color: #cbd5e1; cursor: pointer; }
+  .pill.on { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+  .pill.short { background: #7f1d1d; border-color: #f43f5e; color: #fecdd3; }
+  .pill.long { background: #064e3b; border-color: #10b981; color: #a7f3d0; }
+  .pill.chop { background: #334155; border-color: #64748b; color: #e2e8f0; }
+  .banner { padding: 12px; border-radius: 10px; margin-bottom: 12px; font-weight: 800; font-size: 13px; border: 1px solid #1e293b; background: #0b1120; }
+  .banner.go { border-color: #eab308; background: #271a03; color: #fde047; box-shadow: 0 0 18px rgba(234,179,8,0.2); }
+  .sec { font-size: 12px; font-weight: 800; color: #94a3b8; margin: 14px 0 8px; letter-spacing: 0.5px; }
+  .card { background: #0b1120; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .card.live { border-color: #10b981; }
+  .card.short { border-color: #f43f5e; }
+  .chead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .coin { font-size: 18px; font-weight: 900; }
+  .tag { padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 900; }
+  .tag.sh { background: #7f1d1d; color: #fda4af; }
+  .tag.lg { background: #064e3b; color: #34d399; }
+  .tag.ok { background: #064e3b; color: #34d399; }
+  .tag.skip { background: #7f1d1d; color: #fda4af; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 8px; }
+  .chip { background: #111827; border: 1px solid #1f2937; border-radius: 8px; padding: 9px 6px; text-align: center; cursor: pointer; active: scale(0.97); }
+  .chip:active { background: #1e293b; transform: scale(0.97); }
+  .chip small { display: block; font-size: 10px; color: #64748b; font-weight: 700; margin-bottom: 2px; }
+  .chip b { font-size: 14px; color: #f8fafc; }
+  .chip.sl b { color: #fb7185; }
+  .chip.tp b { color: #34d399; }
+  .copyall { width: 100%; padding: 10px; border-radius: 8px; border: none; background: #1e293b; color: #f8fafc; font-weight: 800; font-size: 12px; cursor: pointer; }
+  .copyall:active { background: #334155; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #10b981; color: #000; font-weight: 900; padding: 8px 16px; border-radius: 20px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 99; }
+  .toast.show { opacity: 1; }
+  .watch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .witem { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div>
+    <div class="title">BREAKOUT ALERTS · 24/7</div>
+    <div class="sub" id="meta">Connecting to AWS Tokyo cloud...</div>
+  </div>
+  <div style="display:flex;gap:6px">
+    <button class="pill" id="btnSound">🔔 TEST</button>
+    <button class="pill" id="btnRef">↻</button>
+  </div>
+</div>
+
+<div class="bar">
+  <span class="pill chop" id="regPill">--</span>
+  <span class="pill" id="btcPill">BTC --</span>
+  <span class="pill" id="cdPill">--:--</span>
+  <span style="margin-left:auto;display:flex;gap:4px">
+    <button class="pill on" data-risk="15">$15</button>
+    <button class="pill" data-risk="25">$25</button>
+    <button class="pill" data-risk="50">$50</button>
+    <button class="pill" data-risk="75">$75</button>
+  </span>
+</div>
+
+<div class="banner" id="banner">Waiting for cloud data...</div>
+<div id="content"></div>
+<div class="toast" id="toast">COPIED</div>
+
+<script>
+const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json";
+let RISK = Number(localStorage.getItem("bk_risk") || "15");
+let LAST_DATA = null;
+let LAST_ALERT_ID = localStorage.getItem("bk_last_alert") || "";
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => t.classList.remove("show"), 1100);
+}
+function copyVal(val, lbl) {
+  if (window.AndroidBridge && window.AndroidBridge.copyText) {
+    window.AndroidBridge.copyText(String(val), String(lbl));
+  } else {
+    navigator.clipboard?.writeText(String(val));
+  }
+  toast(`COPIED ${lbl}: ${val}`);
+}
+function playChime() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [880, 1175, 1568, 880, 1175, 1568].forEach((f, i) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = "triangle"; o.frequency.value = f;
+      const t0 = ac.currentTime + i * 0.13;
+      g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+      o.connect(g); g.connect(ac.destination);
+      o.start(t0); o.stop(t0 + 0.2);
+    });
+  } catch (_) {}
+}
+function fmtQty(q) {
+  if (q >= 1000) return String(Math.round(q));
+  if (q >= 10) return q.toFixed(2);
+  return q.toFixed(4);
+}
+function renderCard(o, isClosed) {
+  const mult = RISK / 15.0;
+  const usd = Math.round(o.notional_15 * mult);
+  const qty = fmtQty(o.qty_15 * mult);
+  const isSh = o.side === "SHORT";
+  const driftOk = Math.abs(o.drift_pct) <= 1.0;
+  const driftSkip = Math.abs(o.drift_pct) > 1.5;
+  const driftTag = isClosed
+    ? `<span class="tag ${driftSkip ? "skip" : "ok"}">${driftSkip ? "SKIP" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
+    : `<span class="tag">PREVIEW</span>`;
+  const fullTxt = `${o.side} ${o.coin} | Entry ${o.entry_str} | SL ${o.sl_str} | TP ${o.tp_str} | Size $${usd} | Qty ${qty}`;
+  return `
+    <div class="card ${isSh ? "short" : "live"}">
+      <div class="chead">
+        <div>
+          <span class="tag ${isSh ? "sh" : "lg"}">${o.side}</span>
+          <span class="coin" style="margin-left:6px">${o.coin}</span>
+        </div>
+        ${driftTag}
+      </div>
+      <div class="grid">
+        <div class="chip" onclick="copyVal('${o.entry_str}','ENTRY')"><small>ENTRY</small><b>${o.entry_str}</b></div>
+        <div class="chip sl" onclick="copyVal('${o.sl_str}','SL')"><small>SL (${o.sl_pct}%)</small><b>${o.sl_str}</b></div>
+        <div class="chip tp" onclick="copyVal('${o.tp_str}','TP')"><small>TP (${o.tp_pct}%)</small><b>${o.tp_str}</b></div>
+        <div class="chip" onclick="copyVal('${usd}','SIZE $')"><small>SIZE USD</small><b>$${usd}</b></div>
+        <div class="chip" onclick="copyVal('${qty}','QTY')"><small>QTY</small><b>${qty}</b></div>
+        <div class="chip" onclick="copyVal('${o.coin}','COIN')"><small>VOL / DELTA</small><b>${o.vr}x · ${o.dl_pct}%</b></div>
+      </div>
+      <button class="copyall" onclick="copyVal('${fullTxt.replace(/'/g,"")}','TICKET')">COPY FULL TICKET (TAP ANY BOX TO COPY)</button>
+    </div>`;
+}
+function render() {
+  const d = LAST_DATA;
+  if (!d) return;
+  const cl = d.closed || {}, dv = d.developing || {};
+  document.getElementById("meta").textContent = `${d.host} · ${d.updated_ist} · ${d.coins_scanned}/42 coins`;
+  const rp = document.getElementById("regPill");
+  rp.textContent = dv.regime || "--";
+  rp.className = "pill " + (dv.regime === "SHORT_ONLY" ? "short" : (dv.regime === "LONG_ONLY" ? "long" : "chop"));
+  document.getElementById("btcPill").textContent = `BTC ${dv.btc_px || "--"}`;
+  const m = Math.floor((d.secs_to_close || 0) / 60), s = (d.secs_to_close || 0) % 60;
+  document.getElementById("cdPill").textContent = `${m}m ${String(s).padStart(2,"0")}s`;
+
+  const bn = document.getElementById("banner");
+  if (cl.signal_active) {
+    bn.className = "banner go";
+    bn.textContent = `EXECUTE NOW (${cl.bar_close_ist}): ${cl.aligned_cnt}/42 ${cl.regime} — Take up to 5 slots at $${RISK} risk each`;
+  } else if (dv.signal_active) {
+    bn.className = "banner go";
+    bn.textContent = `FORMING (${dv.bar_close_ist}): ${dv.aligned_cnt}/42 ${dv.regime} — Wait for :30 IST close`;
+  } else {
+    bn.className = "banner";
+    bn.textContent = `NO SETUP (${dv.regime}) — Closed: ${cl.aligned_cnt || 0}/42 · Developing: ${dv.aligned_cnt || 0}/42`;
+  }
+
+  let html = "";
+  if (cl.signal_active && (cl.orders || []).length) {
+    html += `<div class="sec">CONFIRMED AT ${cl.bar_close_ist} (TAP ANY NUMBER TO COPY)</div>`;
+    html += cl.orders.slice(0, 5).map(o => renderCard(o, true)).join("");
+  }
+  if ((dv.orders || []).length) {
+    html += `<div class="sec">DEVELOPING PREVIEW (${dv.bar_close_ist} · WAIT FOR CLOSE)</div>`;
+    html += dv.orders.slice(0, 5).map(o => renderCard(o, false)).join("");
+  }
+  if ((dv.watchlist || []).length) {
+    html += `<div class="sec">CLOSEST TO BREAKOUT</div><div class="watch">`;
+    html += dv.watchlist.map(w => `<div class="witem"><b>${w.coin}</b> ${w.price_str}<br><span style="color:#94a3b8">Trig ${w.trigger_str} (${w.dist_pct}%) · ${w.vr}x</span></div>`).join("");
+    html += `</div>`;
+  }
+  document.getElementById("content").innerHTML = html;
+}
+async function poll() {
+  try {
+    const r = await fetch(FEED_URL + "?t=" + Date.now(), { cache: "no-store" });
+    const d = await r.json();
+    if (d && d.ok) {
+      LAST_DATA = d;
+      render();
+      if (d.alert_event && d.alert_event.id && d.alert_event.id !== LAST_ALERT_ID) {
+        LAST_ALERT_ID = d.alert_event.id;
+        localStorage.setItem("bk_last_alert", LAST_ALERT_ID);
+        playChime();
+      }
+    }
+  } catch (_) {}
+}
+document.querySelectorAll("[data-risk]").forEach(b => {
+  b.classList.toggle("on", Number(b.dataset.risk) === RISK);
+  b.onclick = () => {
+    RISK = Number(b.dataset.risk);
+    localStorage.setItem("bk_risk", String(RISK));
+    document.querySelectorAll("[data-risk]").forEach(x => x.classList.toggle("on", Number(x.dataset.risk) === RISK));
+    render();
+  };
+});
+document.getElementById("btnSound").onclick = () => {
+  if (window.AndroidBridge && window.AndroidBridge.testAlert) {
+    window.AndroidBridge.testAlert();
+    toast("PUSH + SOUND TEST SENT");
+  } else {
+    playChime();
+    toast("ALARM SOUND TESTED");
+  }
+};
+document.getElementById("btnRef").onclick = () => { poll(); toast("REFRESHED"); };
+poll();
+setInterval(poll, 15000);
+</script>
+</body>
+</html>
