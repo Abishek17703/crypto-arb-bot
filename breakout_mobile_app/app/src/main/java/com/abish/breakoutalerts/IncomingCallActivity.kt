@@ -365,6 +365,10 @@ class IncomingCallActivity : AppCompatActivity() {
         handler.removeCallbacks(timeoutRunnable)
         stopRinging()
         cancelNotif()
+        val cancelIntent = Intent(this, AlertForegroundService::class.java).apply {
+            action = AlertForegroundService.ACTION_CANCEL_REDIAL
+        }
+        ContextCompat.startForegroundService(this, cancelIntent)
         val openApp = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }

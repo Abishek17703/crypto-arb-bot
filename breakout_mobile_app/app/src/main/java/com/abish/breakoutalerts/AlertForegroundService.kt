@@ -25,12 +25,13 @@ class AlertForegroundService : Service() {
         const val CH_CALL_ALERTS = "breakout_caller_alerts_v3"
         const val ACTION_TEST_CALL = "com.abish.breakoutalerts.TEST_CALL"
         const val ACTION_DECLINE_REDIAL = "com.abish.breakoutalerts.DECLINE_REDIAL"
+        const val ACTION_CANCEL_REDIAL = "com.abish.breakoutalerts.CANCEL_REDIAL"
         const val FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json"
         const val PREFS = "bk_alert_prefs"
         const val KEY_LAST_ID = "last_alert_id"
         const val KEY_CALLER = "caller_name"
+        private val CALLERS = listOf("Appa", "Amma", "Akka")
         private const val REDIAL_DELAY_SEC = 10L
-        private const val MAX_REDIALS = 3
     }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -47,18 +48,21 @@ class AlertForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_TEST_CALL -> {
+                redialTask?.cancel(false)
                 val caller = getSavedCaller()
                 launchIncomingCall(caller, 999, 0)
             }
             ACTION_DECLINE_REDIAL -> {
-                val caller = intent.getStringExtra(IncomingCallActivity.EXTRA_CALLER) ?: getSavedCaller()
+                val prev = intent.getStringExtra(IncomingCallActivity.EXTRA_CALLER) ?: getSavedCaller()
+                val nextCaller = nextRotatedCaller(prev)
                 val count = intent.getIntExtra(IncomingCallActivity.EXTRA_REDIAL_COUNT, 1)
-                if (count <= MAX_REDIALS) {
-                    redialTask?.cancel(false)
-                    redialTask = scheduler.schedule({
-                        launchIncomingCall(caller, 950 + count, count)
-                    }, REDIAL_DELAY_SEC, TimeUnit.SECONDS)
-                }
+                redialTask?.cancel(false)
+                redialTask = scheduler.schedule({
+                    launchIncomingCall(nextCaller, 950 + (count % 40), count)
+                }, REDIAL_DELAY_SEC, TimeUnit.SECONDS)
+            }
+            ACTION_CANCEL_REDIAL -> {
+                redialTask?.cancel(false)
             }
         }
         return START_STICKY
@@ -76,6 +80,13 @@ class AlertForegroundService : Service() {
     private fun getSavedCaller(): String {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getString(KEY_CALLER, "Appa") ?: "Appa"
+    }
+
+    private fun nextRotatedCaller(current: String): String {
+        val idx = CALLERS.indexOf(current)
+        val next = CALLERS[(if (idx >= 0) idx + 1 else 0) % CALLERS.size]
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CALLER, next).apply()
+        return next
     }
 
     private fun ensureChannels() {
@@ -196,7 +207,9 @@ class AlertForegroundService : Service() {
             val prevId = prefs.getString(KEY_LAST_ID, "")
             if (evId != prevId) {
                 prefs.edit().putString(KEY_LAST_ID, evId).apply()
-                launchIncomingCall(getSavedCaller(), (System.currentTimeMillis() % 100000).toInt() + 200, 0)
+                redialTask?.cancel(false)
+                val caller = nextRotatedCaller(getSavedCaller())
+                launchIncomingCall(caller, (System.currentTimeMillis() % 100000).toInt() + 200, 0)
             }
         } catch (_: Exception) {}
     }
