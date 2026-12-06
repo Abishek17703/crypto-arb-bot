@@ -48,6 +48,13 @@ jobs:
           SG_ID=$(aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].SecurityGroups[0].GroupId" --output text)
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 80 --cidr 0.0.0.0/0 2>/dev/null || true
           aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 443 --cidr 0.0.0.0/0 2>/dev/null || true
+          PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "None")
+          echo "SSM Initial Ping: $PING"
+          if [ "$PING" != "Online" ]; then
+            echo "SSM not online ($PING) -> rebooting EC2 $INST_ID..."
+            aws ec2 reboot-instances --instance-ids "$INST_ID"
+            sleep 35
+          fi
           echo "Waiting for SSM Online..."
           for i in $(seq 1 30); do
             PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "None")
