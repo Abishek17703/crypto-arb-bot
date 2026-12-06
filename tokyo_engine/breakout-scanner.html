@@ -3,84 +3,90 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#05080f">
-<title>Breakout Alerts · 24/7 Cloud</title>
+<meta name="theme-color" content="#111315">
+<title>Breakout</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; background: #05080f; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; padding: 12px 12px 60px; }
-  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-  .title { font-size: 16px; font-weight: 900; color: #fde047; letter-spacing: 0.4px; }
-  .sub { font-size: 11px; color: #94a3b8; }
-  .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
-  .pill { padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 800; background: #0f172a; border: 1px solid #1e293b; color: #cbd5e1; cursor: pointer; }
-  .pill.on { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
-  .pill.short { background: #7f1d1d; border-color: #f43f5e; color: #fecdd3; }
-  .pill.long { background: #064e3b; border-color: #10b981; color: #a7f3d0; }
-  .pill.chop { background: #334155; border-color: #64748b; color: #e2e8f0; }
-  .banner { padding: 12px; border-radius: 10px; margin-bottom: 12px; font-weight: 800; font-size: 13px; border: 1px solid #1e293b; background: #0b1120; }
-  .banner.go { border-color: #eab308; background: #271a03; color: #fde047; box-shadow: 0 0 18px rgba(234,179,8,0.2); }
-  .sec { font-size: 12px; font-weight: 800; color: #94a3b8; margin: 14px 0 8px; letter-spacing: 0.5px; }
-  .card { background: #0b1120; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
-  .card.live { border-color: #10b981; }
-  .card.short { border-color: #f43f5e; }
+  body { margin: 0; background: #111315; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 14px 14px 48px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .title { font-size: 18px; font-weight: 600; color: #ffffff; letter-spacing: -0.2px; }
+  .sub { font-size: 11px; color: #8b929e; display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; display: inline-block; }
+  .btn { padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 500; background: #1e2126; border: 1px solid #2b2f36; color: #e5e7eb; cursor: pointer; }
+  .btn:active { background: #282c33; }
+  .btn.on { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+  .seg { display: inline-flex; background: #1a1d21; border: 1px solid #262a30; border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button { border: none; background: transparent; color: #8b929e; padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 500; cursor: pointer; }
+  .seg button.on { background: #2563eb; color: #ffffff; }
+  .seg.subtle button.on { background: #2a2f38; color: #ffffff; }
+  .tag { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+  .tag.sh { background: #2a171b; color: #f87171; }
+  .tag.lg { background: #132a1c; color: #4ade80; }
+  .tag.chop { background: #1e2126; color: #9ca3af; }
+  .status { background: #1a1d21; border: 1px solid #262a30; border-radius: 10px; padding: 11px 12px; font-size: 12px; color: #d1d5db; margin-bottom: 14px; }
+  .status.go { border-color: #2563eb; color: #ffffff; }
+  .sec { font-size: 11px; font-weight: 600; color: #8b929e; text-transform: uppercase; letter-spacing: 0.4px; margin: 14px 0 8px; }
+  .card { background: #1a1d21; border: 1px solid #262a30; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
   .chead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-  .coin { font-size: 18px; font-weight: 900; }
-  .tag { padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 900; }
-  .tag.sh { background: #7f1d1d; color: #fda4af; }
-  .tag.lg { background: #064e3b; color: #34d399; }
-  .tag.ok { background: #064e3b; color: #34d399; }
-  .tag.skip { background: #7f1d1d; color: #fda4af; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 8px; }
-  .chip { background: #111827; border: 1px solid #334155; border-radius: 9px; padding: 10px 6px; text-align: center; cursor: pointer; }
-  .chip:active { background: #1e293b; transform: scale(0.97); }
-  .chip small { display: block; font-size: 10px; color: #94a3b8; font-weight: 800; margin-bottom: 3px; }
-  .chip b { font-size: 15px; color: #f8fafc; display: block; }
-  .chip span { display: inline-block; margin-top: 3px; font-size: 9px; font-weight: 800; color: #60a5fa; letter-spacing: 0.4px; }
-  .chip.sl b { color: #fb7185; }
-  .chip.tp b { color: #34d399; }
-  .copyall { width: 100%; padding: 10px; border-radius: 8px; border: none; background: #1e293b; color: #f8fafc; font-weight: 800; font-size: 12px; cursor: pointer; }
-  .copyall:active { background: #334155; }
-  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #10b981; color: #000; font-weight: 900; padding: 8px 16px; border-radius: 20px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 99; }
-  .toast.show { opacity: 1; }
+  .coin { font-size: 16px; font-weight: 600; color: #ffffff; }
+  .drift { font-size: 11px; font-weight: 500; }
+  .drift.ok { color: #4ade80; }
+  .drift.skip { color: #f87171; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .tile { background: #22262c; border: 1px solid #2c313a; border-radius: 8px; padding: 9px 8px; text-align: left; cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.08s; }
+  .tile:active { transform: scale(0.97); }
+  .tile.copied { background: #132a1c !important; border-color: #22c55e !important; }
+  .tile.primary { background: #2563eb; border-color: #2563eb; text-align: center; display: flex; flex-direction: column; justify-content: center; }
+  .tile .lbl { font-size: 10px; color: #8b929e; margin-bottom: 2px; }
+  .tile.primary .lbl { color: #dbeafe; }
+  .tile .val { font-size: 14px; font-weight: 600; color: #ffffff; }
+  .tile.sl .val { color: #f87171; }
+  .tile.tp .val { color: #4ade80; }
+  .tile.copied .val { color: #4ade80 !important; }
   .watch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-  .witem { background: #0b1120; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font-size: 12px; }
+  .witem { background: #1a1d21; border: 1px solid #262a30; border-radius: 9px; padding: 9px 10px; font-size: 12px; }
 </style>
 </head>
 <body>
 <div class="top">
   <div>
-    <div class="title">BREAKOUT ALERTS · 24/7</div>
-    <div class="sub" id="meta">Connecting to AWS Tokyo cloud...</div>
+    <div class="title">Breakout</div>
+    <div class="sub"><span class="dot"></span><span id="meta">Connecting...</span></div>
   </div>
   <div style="display:flex;gap:6px">
-    <button class="pill" id="btnDemo">DEMO</button>
-    <button class="pill" id="btnSound">📞 TEST CALL</button>
-    <button class="pill" id="btnRef">↻</button>
+    <button class="btn" id="btnDemo">Demo</button>
+    <button class="btn" id="btnCall">Test Call</button>
+    <button class="btn" id="btnRef">↻</button>
   </div>
 </div>
 
-<div class="bar">
-  <span class="pill chop" id="regPill">--</span>
-  <span class="pill" id="btcPill">BTC --</span>
-  <span class="pill" id="cdPill">--:--</span>
-  <span style="margin-left:auto;display:flex;gap:4px">
-    <button class="pill on" data-risk="15">$15</button>
-    <button class="pill" data-risk="25">$25</button>
-    <button class="pill" data-risk="50">$50</button>
-    <button class="pill" data-risk="75">$75</button>
-  </span>
+<div class="row">
+  <div style="display:flex;align-items:center;gap:8px">
+    <span class="tag chop" id="regPill">Standby</span>
+    <span class="num" style="color:#d1d5db" id="btcPill">BTC --</span>
+    <span class="num" style="color:#8b929e" id="cdPill">--:--</span>
+  </div>
+  <div class="seg" id="riskSeg">
+    <button data-risk="15" class="on">$15</button>
+    <button data-risk="25">$25</button>
+    <button data-risk="50">$50</button>
+    <button data-risk="75">$75</button>
+  </div>
 </div>
 
-<div class="bar" style="margin-top:-4px">
-  <span style="font-size:11px;color:#94a3b8;font-weight:800">CALLER:</span>
-  <button class="pill on" data-caller="Appa">Appa</button>
-  <button class="pill" data-caller="Amma">Amma</button>
-  <button class="pill" data-caller="Akka">Akka</button>
+<div class="row">
+  <span style="color:#8b929e">Alert Caller</span>
+  <div class="seg subtle" id="callerSeg">
+    <button data-caller="Appa" class="on">Appa</button>
+    <button data-caller="Amma">Amma</button>
+    <button data-caller="Akka">Akka</button>
+  </div>
 </div>
 
-<div class="banner" id="banner">Waiting for cloud data...</div>
+<div class="status" id="banner">Waiting for cloud feed...</div>
 <div id="content"></div>
-<div class="toast" id="toast">COPIED</div>
 
 <script>
 const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json";
@@ -90,7 +96,6 @@ let CALLER = (window.AndroidBridge && window.AndroidBridge.getCallerName)
   : (localStorage.getItem("bk_caller") || "Appa");
 let DEMO_ON = false;
 let LAST_DATA = null;
-let LAST_ALERT_ID = localStorage.getItem("bk_last_alert") || "";
 
 const DEMO_ORDERS = [
   { coin: "WLD", side: "SHORT", entry_str: "0.2212", sl_str: "0.2359", tp_str: "0.2036", sl_pct: 6.64, tp_pct: 7.96, notional_15: 226, qty_15: 1022, vr: 2.1, dl_pct: -18.4, drift_pct: 0.2 },
@@ -98,147 +103,143 @@ const DEMO_ORDERS = [
   { coin: "BTC", side: "SHORT", entry_str: "48977.7", sl_str: "52199.6", tp_str: "45111.4", sl_pct: 6.58, tp_pct: 7.89, notional_15: 228, qty_15: 0.0047, vr: 2.4, dl_pct: -14.8, drift_pct: 0.4 },
 ];
 
-function toast(msg) {
-  const t = document.getElementById("toast");
-  t.textContent = msg;
-  t.classList.add("show");
-  clearTimeout(window._tt);
-  window._tt = setTimeout(() => t.classList.remove("show"), 1100);
-}
-function copyVal(val, lbl) {
+function copyBox(el, val, lbl) {
   if (window.AndroidBridge && window.AndroidBridge.copyText) {
     window.AndroidBridge.copyText(String(val), String(lbl));
   } else {
     navigator.clipboard?.writeText(String(val));
   }
-  toast(`COPIED ${lbl}: ${val}`);
+  const valEl = el.querySelector(".val");
+  if (!valEl) return;
+  if (!el.dataset.orig) el.dataset.orig = valEl.textContent;
+  el.classList.add("copied");
+  valEl.textContent = "Copied ✓";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => {
+    el.classList.remove("copied");
+    valEl.textContent = el.dataset.orig;
+    delete el.dataset.orig;
+  }, 1100);
 }
-function playChime() {
-  try {
-    const ac = new (window.AudioContext || window.webkitAudioContext)();
-    [880, 1175, 1568, 880, 1175, 1568].forEach((f, i) => {
-      const o = ac.createOscillator(), g = ac.createGain();
-      o.type = "triangle"; o.frequency.value = f;
-      const t0 = ac.currentTime + i * 0.13;
-      g.gain.setValueAtTime(0.18, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
-      o.connect(g); g.connect(ac.destination);
-      o.start(t0); o.stop(t0 + 0.2);
-    });
-  } catch (_) {}
-}
+
 function fmtQty(q) {
   if (q >= 1000) return String(Math.round(q));
   if (q >= 10) return q.toFixed(2);
   return q.toFixed(4);
 }
+
 function renderCard(o, isClosed) {
   const mult = RISK / 15.0;
   const usd = Math.round(o.notional_15 * mult);
   const qty = fmtQty(o.qty_15 * mult);
   const isSh = o.side === "SHORT";
-  const driftOk = Math.abs(o.drift_pct) <= 1.0;
-  const driftSkip = Math.abs(o.drift_pct) > 1.5;
-  const driftTag = isClosed
-    ? `<span class="tag ${driftSkip ? "skip" : "ok"}">${driftSkip ? "SKIP" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
-    : `<span class="tag">PREVIEW</span>`;
+  const skip = Math.abs(o.drift_pct) > 1.5;
+  const driftHtml = isClosed
+    ? `<span class="drift ${skip ? "skip" : "ok"} num">Drift ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}% · ${skip ? "Skip" : "OK"}</span>`
+    : `<span class="drift" style="color:#8b929e">Preview</span>`;
   const fullTxt = `${o.side} ${o.coin} | Entry ${o.entry_str} | SL ${o.sl_str} | TP ${o.tp_str} | Size $${usd} | Qty ${qty}`;
   return `
-    <div class="card ${isSh ? "short" : "live"}">
+    <div class="card">
       <div class="chead">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="coin">${o.coin}</span>
           <span class="tag ${isSh ? "sh" : "lg"}">${o.side}</span>
-          <span class="coin" style="margin-left:6px">${o.coin}</span>
         </div>
-        ${driftTag}
+        ${driftHtml}
       </div>
       <div class="grid">
-        <div class="chip" onclick="copyVal('${o.entry_str}','ENTRY')"><small>ENTRY</small><b>${o.entry_str}</b><span>COPY</span></div>
-        <div class="chip sl" onclick="copyVal('${o.sl_str}','SL')"><small>SL (${o.sl_pct}%)</small><b>${o.sl_str}</b><span>COPY SL</span></div>
-        <div class="chip tp" onclick="copyVal('${o.tp_str}','TP')"><small>TP (${o.tp_pct}%)</small><b>${o.tp_str}</b><span>COPY TP</span></div>
-        <div class="chip" onclick="copyVal('${usd}','SIZE $')"><small>SIZE USD</small><b>$${usd}</b><span>COPY USD</span></div>
-        <div class="chip" onclick="copyVal('${qty}','QTY')"><small>QTY</small><b>${qty}</b><span>COPY QTY</span></div>
-        <div class="chip" onclick="copyVal('${o.coin}','COIN')"><small>COIN · VOL</small><b>${o.coin} ${o.vr}x</b><span>COPY COIN</span></div>
+        <button class="tile" onclick="copyBox(this,'${o.entry_str}','Entry')">
+          <div class="lbl">Entry</div><div class="val num">${o.entry_str}</div>
+        </button>
+        <button class="tile sl" onclick="copyBox(this,'${o.sl_str}','SL')">
+          <div class="lbl">Stop Loss</div><div class="val num">${o.sl_str}</div>
+        </button>
+        <button class="tile tp" onclick="copyBox(this,'${o.tp_str}','TP')">
+          <div class="lbl">Take Profit</div><div class="val num">${o.tp_str}</div>
+        </button>
+        <button class="tile" onclick="copyBox(this,'${usd}','Size USD')">
+          <div class="lbl">Size (USD)</div><div class="val num">$${usd}</div>
+        </button>
+        <button class="tile" onclick="copyBox(this,'${qty}','Qty')">
+          <div class="lbl">Quantity</div><div class="val num">${qty}</div>
+        </button>
+        <button class="tile primary" onclick="copyBox(this,'${fullTxt.replace(/'/g,"")}','Ticket')">
+          <div class="lbl">Ticket</div><div class="val">Copy All</div>
+        </button>
       </div>
-      <button class="copyall" onclick="copyVal('${fullTxt.replace(/'/g,"")}','TICKET')">COPY FULL TICKET (TAP ANY BOX TO COPY)</button>
     </div>`;
 }
+
 function render() {
   const d = LAST_DATA;
   if (!d) return;
   const cl = d.closed || {}, dv = d.developing || {};
-  document.getElementById("meta").textContent = `${d.host} · ${d.updated_ist} · ${d.coins_scanned}/42 coins`;
+  document.getElementById("meta").textContent = `Live · ${d.coins_scanned || 42} pairs · ${d.updated_ist || "--"}`;
   const rp = document.getElementById("regPill");
-  rp.textContent = dv.regime || "--";
-  rp.className = "pill " + (dv.regime === "SHORT_ONLY" ? "short" : (dv.regime === "LONG_ONLY" ? "long" : "chop"));
+  const regLabel = dv.regime === "SHORT_ONLY" ? "Short Only" : (dv.regime === "LONG_ONLY" ? "Long Only" : "Standby");
+  rp.textContent = regLabel;
+  rp.className = "tag " + (dv.regime === "SHORT_ONLY" ? "sh" : (dv.regime === "LONG_ONLY" ? "lg" : "chop"));
   document.getElementById("btcPill").textContent = `BTC ${dv.btc_px || "--"}`;
   const m = Math.floor((d.secs_to_close || 0) / 60), s = (d.secs_to_close || 0) % 60;
   document.getElementById("cdPill").textContent = `${m}m ${String(s).padStart(2,"0")}s`;
 
   const bn = document.getElementById("banner");
   if (cl.signal_active) {
-    bn.className = "banner go";
-    bn.textContent = `EXECUTE NOW (${cl.bar_close_ist}): ${cl.aligned_cnt}/42 ${cl.regime} — Take up to 5 slots at $${RISK} risk each`;
+    bn.className = "status go";
+    bn.textContent = `Execute Now (${cl.bar_close_ist}) · ${cl.aligned_cnt}/42 ${regLabel} · $${RISK} risk per slot`;
   } else if (dv.signal_active) {
-    bn.className = "banner go";
-    bn.textContent = `FORMING (${dv.bar_close_ist}): ${dv.aligned_cnt}/42 ${dv.regime} — Wait for :30 IST close`;
+    bn.className = "status go";
+    bn.textContent = `Forming (${dv.bar_close_ist}) · ${dv.aligned_cnt}/42 ${regLabel} · Wait for :30 close`;
   } else {
-    bn.className = "banner";
-    bn.textContent = `NO SETUP (${dv.regime}) — Closed: ${cl.aligned_cnt || 0}/42 · Developing: ${dv.aligned_cnt || 0}/42`;
+    bn.className = "status";
+    bn.textContent = `No confirmed setup · Closed ${cl.aligned_cnt || 0}/42 · Developing ${dv.aligned_cnt || 0}/42`;
   }
 
   let html = "";
   if (DEMO_ON) {
-    html += `<div class="sec" style="color:#fde047">DEMO PREVIEW (TAP ANY INDIVIDUAL BOX TO COPY)</div>`;
+    html += `<div class="sec">Demo Preview</div>`;
     html += DEMO_ORDERS.map(o => renderCard(o, true)).join("");
   }
   if (cl.signal_active && (cl.orders || []).length) {
-    html += `<div class="sec">CONFIRMED AT ${cl.bar_close_ist} (TAP ANY NUMBER TO COPY)</div>`;
+    html += `<div class="sec">Confirmed · ${cl.bar_close_ist}</div>`;
     html += cl.orders.slice(0, 5).map(o => renderCard(o, true)).join("");
   }
   if ((dv.orders || []).length) {
-    html += `<div class="sec">DEVELOPING PREVIEW (${dv.bar_close_ist} · WAIT FOR CLOSE)</div>`;
+    html += `<div class="sec">Developing · ${dv.bar_close_ist}</div>`;
     html += dv.orders.slice(0, 5).map(o => renderCard(o, false)).join("");
   }
   if ((dv.watchlist || []).length) {
-    html += `<div class="sec">CLOSEST TO BREAKOUT</div><div class="watch">`;
-    html += dv.watchlist.map(w => `<div class="witem"><b>${w.coin}</b> ${w.price_str}<br><span style="color:#94a3b8">Trig ${w.trigger_str} (${w.dist_pct}%) · ${w.vr}x</span></div>`).join("");
+    html += `<div class="sec">Closest Pairs</div><div class="watch">`;
+    html += dv.watchlist.map(w => `<div class="witem"><div style="font-weight:600;color:#fff">${w.coin} <span class="num" style="color:#d1d5db;font-weight:400">${w.price_str}</span></div><div class="num" style="color:#8b929e;font-size:11px;margin-top:2px">Trigger ${w.trigger_str} (${w.dist_pct}%)</div></div>`).join("");
     html += `</div>`;
   }
   document.getElementById("content").innerHTML = html;
 }
+
 async function poll() {
   try {
     const r = await fetch(FEED_URL + "?t=" + Date.now(), { cache: "no-store" });
     const d = await r.json();
-    if (d && d.ok) {
-      LAST_DATA = d;
-      render();
-      if (d.alert_event && d.alert_event.id && d.alert_event.id !== LAST_ALERT_ID) {
-        LAST_ALERT_ID = d.alert_event.id;
-        localStorage.setItem("bk_last_alert", LAST_ALERT_ID);
-        playChime();
-      }
-    }
+    if (d && d.ok) { LAST_DATA = d; render(); }
   } catch (_) {}
 }
-document.querySelectorAll("[data-risk]").forEach(b => {
+
+document.querySelectorAll("#riskSeg button").forEach(b => {
   b.classList.toggle("on", Number(b.dataset.risk) === RISK);
   b.onclick = () => {
     RISK = Number(b.dataset.risk);
     localStorage.setItem("bk_risk", String(RISK));
-    document.querySelectorAll("[data-risk]").forEach(x => x.classList.toggle("on", Number(x.dataset.risk) === RISK));
+    document.querySelectorAll("#riskSeg button").forEach(x => x.classList.toggle("on", Number(x.dataset.risk) === RISK));
     render();
   };
 });
-document.querySelectorAll("[data-caller]").forEach(b => {
+document.querySelectorAll("#callerSeg button").forEach(b => {
   b.classList.toggle("on", b.dataset.caller === CALLER);
   b.onclick = () => {
     CALLER = b.dataset.caller;
     localStorage.setItem("bk_caller", CALLER);
-    document.querySelectorAll("[data-caller]").forEach(x => x.classList.toggle("on", x.dataset.caller === CALLER));
+    document.querySelectorAll("#callerSeg button").forEach(x => x.classList.toggle("on", x.dataset.caller === CALLER));
     if (window.AndroidBridge && window.AndroidBridge.setCallerName) window.AndroidBridge.setCallerName(CALLER);
-    else toast(`CALLER: ${CALLER}`);
   };
 });
 document.getElementById("btnDemo").onclick = () => {
@@ -246,16 +247,11 @@ document.getElementById("btnDemo").onclick = () => {
   document.getElementById("btnDemo").classList.toggle("on", DEMO_ON);
   render();
 };
-document.getElementById("btnSound").onclick = () => {
-  if (window.AndroidBridge && window.AndroidBridge.testAlert) {
-    window.AndroidBridge.testAlert();
-    toast(`DIALING ${CALLER}...`);
-  } else {
-    playChime();
-    toast("ALARM SOUND TESTED");
-  }
+document.getElementById("btnCall").onclick = () => {
+  if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();
 };
-document.getElementById("btnRef").onclick = () => { poll(); toast("REFRESHED"); };
+document.getElementById("btnRef").onclick = () => poll();
+
 poll();
 setInterval(poll, 15000);
 </script>

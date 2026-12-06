@@ -37,7 +37,6 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText(label, value))
-                Toast.makeText(this@MainActivity, "Copied $label: $value", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -69,8 +68,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#05080f")
-        window.navigationBarColor = Color.parseColor("#05080f")
+        window.statusBarColor = Color.parseColor("#111315")
+        window.navigationBarColor = Color.parseColor("#111315")
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -93,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, Intent(this, AlertForegroundService::class.java))
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#05080f"))
+            setBackgroundColor(Color.parseColor("#111315"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
