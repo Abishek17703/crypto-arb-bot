@@ -1,0 +1,2184 @@
+import asyncio
+import gzip
+import json
+import math
+import os
+import sqlite3
+import time
+import zlib
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+import aiohttp
+import uvicorn
+import websockets
+from fastapi import FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "orderflow.db"
+INDEX_PATH = BASE_DIR / "index.html"
+
+SYMBOLS = {
+    "ETHUSDT": {
+        "coin": "ETH", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
+        "okx": "ETH-USDT-SWAP", "okx_ct": 0.1, "cb": "ETH-USD", "krk": "ETHUSD", "hl": "ETH",
+    },
+    "BTCUSDT": {
+        "coin": "BTC", "base_step": 10.0, "book_step": 25.0, "whale_usd": 250000.0,
+        "okx": "BTC-USDT-SWAP", "okx_ct": 0.01, "cb": "BTC-USD", "krk": "XBTUSD", "hl": "BTC",
+    },
+    "BNBUSDT": {
+        "coin": "BNB", "base_step": 0.25, "book_step": 0.5, "whale_usd": 50000.0,
+        "okx": "BNB-USDT-SWAP", "okx_ct": 0.01, "cb": None, "krk": None, "hl": "BNB",
+    },
+    "UNIUSDT": {
+        "coin": "UNI", "base_step": 0.002, "book_step": 0.005, "whale_usd": 30000.0,
+        "okx": "UNI-USDT-SWAP", "okx_ct": 1.0, "cb": "UNI-USD", "krk": "UNIUSD", "hl": "UNI",
+    },
+    "AAVEUSDT": {
+        "coin": "AAVE", "base_step": 0.05, "book_step": 0.1, "whale_usd": 30000.0,
+        "okx": "AAVE-USDT-SWAP", "okx_ct": 0.1, "cb": "AAVE-USD", "krk": "AAVEUSD", "hl": "AAVE",
+    },
+}
+
+TF_MS = {
+    "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
+    "4h": 14_400_000, "8h": 28_800_000, "12h": 43_200_000, "1d": 86_400_000,
+}
+
+SCANNER_42_COINS = [
+    "1000BONKUSDT", "1000FLOKIUSDT", "1000PEPEUSDT", "1000SHIBUSDT",
+    "AAVEUSDT", "ADAUSDT", "ALGOUSDT", "APTUSDT", "ARBUSDT", "ATOMUSDT",
+    "AVAXUSDT", "BCHUSDT", "BNBUSDT", "BTCUSDT", "CRVUSDT", "DOGEUSDT",
+    "DOTUSDT", "ENAUSDT", "ETCUSDT", "ETHUSDT", "FILUSDT", "HBARUSDT",
+    "INJUSDT", "JUPUSDT", "LDOUSDT", "LINKUSDT", "LTCUSDT", "NEARUSDT",
+    "ONDOUSDT", "OPUSDT", "RENDERUSDT", "SOLUSDT", "STXUSDT", "SUIUSDT",
+    "TAOUSDT", "TIAUSDT", "TRXUSDT", "UNIUSDT", "WIFUSDT", "WLDUSDT",
+    "XRPUSDT", "ZECUSDT",
+]
+SCANNER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
+
+CB_TO_SYM = {v["cb"]: k for k, v in SYMBOLS.items() if v["cb"]}
+HL_TO_SYM = {v["hl"]: k for k, v in SYMBOLS.items()}
+
+
+def bucket_price(price: float, step: float) -> float:
+    return round(math.floor(price / step) * step, 6)
+
+
+def init_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA cache_size=-32000;")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS footprint_1m (
+            sym TEXT NOT NULL,
+            bar_t INTEGER NOT NULL,
+            price_row REAL NOT NULL,
+            source TEXT NOT NULL,
+            buy_usd REAL NOT NULL DEFAULT 0,
+            sell_usd REAL NOT NULL DEFAULT 0,
+            trades INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (sym, bar_t, price_row, source)
+        );
+        CREATE INDEX IF NOT EXISTS idx_fp_sym_t ON footprint_1m(sym, bar_t);
+
+        CREATE TABLE IF NOT EXISTS backfill_done (
+            sym TEXT NOT NULL,
+            bar_t INTEGER NOT NULL,
+            PRIMARY KEY (sym, bar_t)
+        );
+
+        CREATE TABLE IF NOT EXISTS book_1m_blob (
+            sym TEXT NOT NULL,
+            bar_t INTEGER NOT NULL,
+            blob BLOB NOT NULL,
+            PRIMARY KEY (sym, bar_t)
+        );
+
+        CREATE TABLE IF NOT EXISTS big_trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sym TEXT NOT NULL,
+            ts INTEGER NOT NULL,
+            price REAL NOT NULL,
+            usd REAL NOT NULL,
+            is_sell INTEGER NOT NULL,
+            venue TEXT NOT NULL,
+            UNIQUE(sym, ts, price, usd, is_sell, venue)
+        );
+        CREATE INDEX IF NOT EXISTS idx_big_sym_ts ON big_trades(sym, ts);
+
+        CREATE TABLE IF NOT EXISTS scanner_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sym TEXT NOT NULL,
+            op TEXT NOT NULL,
+            price REAL NOT NULL,
+            action TEXT NOT NULL,
+            triggered INTEGER NOT NULL DEFAULT 0,
+            created_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS exness_positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sym TEXT NOT NULL,
+            side TEXT NOT NULL,
+            leg INTEGER NOT NULL DEFAULT 1,
+            base_lot REAL NOT NULL,
+            entry1 REAL NOT NULL,
+            sl_cur REAL NOT NULL,
+            tp_final REAL NOT NULL,
+            risk_dist REAL NOT NULL,
+            entry2 REAL NOT NULL DEFAULT 0,
+            entry3 REAL NOT NULL DEFAULT 0,
+            stage_alerted INTEGER NOT NULL DEFAULT 0,
+            created_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS scanner_meta (
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL
+        );
+    """)
+    conn.commit()
+    return conn
+
+
+class RecorderState:
+    def __init__(self):
+        self.db = init_db()
+        self.start_ts = int(time.time() * 1000)
+        # Pending live 1m footprint deltas: (sym, bar_t, price_row) -> [buy_usd, sell_usd, trades]
+        self.pending_fp: Dict[Tuple[str, int, float], List[float]] = {}
+        self.pending_big: List[Tuple[str, int, float, float, int, str]] = []
+        # RAM-first hot ring buffers (last 72h in RAM -> <2ms API responses, zero SQLite reads on requests!)
+        self.ram_fp: Dict[str, Dict[int, Dict[str, Dict[float, List[float]]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(dict))
+        )
+        self.ram_book: Dict[str, Dict[int, Dict[float, List[float]]]] = defaultdict(lambda: defaultdict(dict))
+        self.dirty_book: Set[Tuple[str, int]] = set()
+        self.ram_big: Dict[str, List[tuple]] = defaultdict(list)
+        self.hm_memo: Dict[Tuple[str, str], Tuple[float, dict]] = {}
+        # Consolidated per-venue L2 books: sym -> venue -> {"b": [[p, usd]], "a": [[p, usd]], "mid": float, "ts": int}
+        self.venue_books: Dict[str, Dict[str, dict]] = defaultdict(dict)
+        # Latest trade price per venue for real-time BN-P basis alignment
+        self.venue_last_px: Dict[str, Dict[str, float]] = defaultdict(dict)
+        # Latest consolidated depth per sym
+        self.depth: Dict[str, dict] = {}
+        # Track which L2 venues are actively streaming over real-time 100ms WebSockets
+        self.ws_depth_ts: Dict[Tuple[str, str], int] = {}
+        # Active WebSocket venues
+        self.ws_venues: Set[str] = set()
+        # Live connected frontend WS clients: sym -> set(WebSocket)
+        self.clients: Dict[str, Set[WebSocket]] = defaultdict(set)
+        # Scanner / agent event push subscribers
+        self.scanner_clients: Set[WebSocket] = set()
+        self.last_alerted_bar_ms: int = 0
+        self.scalp_alerts: List[dict] = []
+        self.last_scalp_bar: Dict[str, int] = {}
+        self.exness_last_sig: Dict[str, str] = {}
+        self.exness_cache: Tuple[float, dict] = (0.0, {})
+        # Active backfill lock per symbol
+        self.backfill_busy: Set[str] = set()
+        self.backfill_status: Dict[str, dict] = {}
+        # Trade counters
+        self.live_trade_count = 0
+        self.book_snapshot_count = 0
+
+    def load_ram_from_db(self):
+        cutoff = int(time.time() * 1000) - 36 * 3_600_000
+        try:
+            conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
+            for sym, bt, pr, src, bu, su, tr in conn.execute(
+                "SELECT sym, bar_t, price_row, source, buy_usd, sell_usd, trades FROM footprint_1m WHERE bar_t >= ? ORDER BY bar_t DESC",
+                (cutoff,),
+            ):
+                if pr not in self.ram_fp[sym][bt][src]:
+                    self.ram_fp[sym][bt][src][pr] = [bu, su, tr]
+            for sym, bt, blob in conn.execute(
+                "SELECT sym, bar_t, blob FROM book_1m_blob WHERE bar_t >= ? ORDER BY bar_t DESC",
+                (cutoff,),
+            ):
+                if bt in self.ram_book[sym]:
+                    continue
+                rows = json.loads(zlib.decompress(blob).decode("utf-8"))
+                self.ram_book[sym][bt] = {pr: [bu, au, 1] for pr, bu, au in rows}
+            for sym in SYMBOLS:
+                self.ram_big[sym] = conn.execute(
+                    "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? ORDER BY ts DESC LIMIT 500",
+                    (sym, cutoff),
+                ).fetchall()
+            conn.close()
+            self.hm_memo.clear()
+        except Exception as e:
+            print(f"[RAM warm load error] {e}")
+
+    def _align_to_bnp(self, sym: str, price: float, venue: str) -> float:
+        if venue == "BN-P":
+            return price
+        vbooks = self.venue_books.get(sym, {})
+        # Prefer live millisecond trade prices over 15s-old REST mids for zero basis drift during fast moves
+        bnp_ref = self.venue_last_px[sym].get("BN-P", 0.0) or (vbooks.get("BN-P") or {}).get("mid") or 0.0
+        v_ref = self.venue_last_px[sym].get(venue, 0.0) or (vbooks.get(venue) or {}).get("mid") or 0.0
+        if bnp_ref > 0 and v_ref > 0:
+            offset = bnp_ref - v_ref
+            if abs(offset) <= bnp_ref * 0.015:
+                return price + offset
+        return price
+
+    def ingest_live_trade(self, sym: str, price: float, qty: float, is_sell: bool, ts_ms: int, venue: str):
+        cfg = SYMBOLS.get(sym)
+        if not cfg or price <= 0 or qty <= 0:
+            return
+        usd = price * qty
+        if not math.isfinite(usd) or usd <= 0:
+            return
+        self.venue_last_px[sym][venue] = price
+        aligned_p = self._align_to_bnp(sym, price, venue)
+        bar_t = (ts_ms // 60_000) * 60_000
+        pr = bucket_price(aligned_p, cfg["base_step"])
+        key = (sym, bar_t, pr)
+        acc = self.pending_fp.get(key)
+        if acc is None:
+            acc = [0.0, 0.0, 0]
+            self.pending_fp[key] = acc
+        if is_sell:
+            acc[1] += usd
+        else:
+            acc[0] += usd
+        acc[2] += 1
+
+        # Also update RAM hot ring buffer immediately (O(1) microseconds)
+        rmap = self.ram_fp[sym][bar_t]["live"]
+        racc = rmap.get(pr)
+        if racc is None:
+            racc = [0.0, 0.0, 0]
+            rmap[pr] = racc
+        if is_sell:
+            racc[1] += usd
+        else:
+            racc[0] += usd
+        racc[2] += 1
+        self.live_trade_count += 1
+
+        is_big = usd >= cfg["whale_usd"]
+        if is_big:
+            btup = (ts_ms, aligned_p, usd, 1 if is_sell else 0, venue)
+            self.pending_big.append((sym, *btup))
+            rb = self.ram_big[sym]
+            rb.insert(0, btup)
+            if len(rb) > 500:
+                del rb[500:]
+
+        if self.clients.get(sym):
+            msg = json.dumps({
+                "type": "trade", "sym": sym, "p": aligned_p, "usd": usd,
+                "s": 1 if is_sell else 0, "t": ts_ms, "v": venue, "big": is_big,
+            })
+            loop = asyncio.get_running_loop()
+            for ws in list(self.clients[sym]):
+                loop.create_task(self._safe_send(ws, sym, msg))
+
+    async def _safe_send(self, ws: WebSocket, sym: str, msg: str):
+        try:
+            await ws.send_text(msg)
+        except Exception:
+            self.clients[sym].discard(ws)
+
+    def flush_to_db(self):
+        if not self.pending_fp and not self.pending_big and not self.dirty_book:
+            return
+        fp_items = self.pending_fp
+        self.pending_fp = {}
+        big_items = self.pending_big
+        self.pending_big = []
+        dirty_bk = list(self.dirty_book)
+        self.dirty_book.clear()
+        bk_blobs = []
+        for sym, bt in dirty_bk:
+            bmap = self.ram_book.get(sym, {}).get(bt)
+            if not bmap:
+                continue
+            rows = [
+                [pr, round(v[0] / v[2], 1), round(v[1] / v[2], 1)]
+                for pr, v in sorted(bmap.items())
+                if v[2] > 0 and (v[0] + v[1]) > 0
+            ]
+            if rows:
+                raw = json.dumps(rows, separators=(",", ":")).encode("utf-8")
+                bk_blobs.append((sym, bt, zlib.compress(raw, level=1)))
+        try:
+            cur = self.db.cursor()
+            if fp_items:
+                cur.executemany(
+                    """
+                    INSERT INTO footprint_1m (sym, bar_t, price_row, source, buy_usd, sell_usd, trades)
+                    VALUES (?, ?, ?, 'live', ?, ?, ?)
+                    ON CONFLICT(sym, bar_t, price_row, source) DO UPDATE SET
+                        buy_usd = buy_usd + excluded.buy_usd,
+                        sell_usd = sell_usd + excluded.sell_usd,
+                        trades = trades + excluded.trades
+                    """,
+                    [(s, bt, pr, v[0], v[1], int(v[2])) for (s, bt, pr), v in fp_items.items()],
+                )
+            if big_items:
+                cur.executemany(
+                    """
+                    INSERT OR IGNORE INTO big_trades (sym, ts, price, usd, is_sell, venue)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    big_items,
+                )
+            if bk_blobs:
+                cur.executemany(
+                    "INSERT OR REPLACE INTO book_1m_blob (sym, bar_t, blob) VALUES (?, ?, ?)",
+                    bk_blobs,
+                )
+            self.db.commit()
+        except Exception as e:
+            print(f"[DB flush error] {e}")
+
+    def rebuild_depth(self, sym: str):
+        vbooks = self.venue_books.get(sym, {})
+        now_ms = int(time.time() * 1000)
+        # Drop stale venue snapshots older than 45s so fast moves never keep ghost walls
+        active = {k: v for k, v in vbooks.items() if now_ms - v["ts"] < 45_000}
+        if not active:
+            return
+        mid = active["BN-P"]["mid"] if "BN-P" in active else 0.0
+        if not mid:
+            mids = sorted(v["mid"] for v in active.values() if v["mid"] > 0)
+            mid = mids[len(mids) // 2] if mids else 0.0
+        if not mid:
+            return
+        lo_cut, hi_cut = mid * 0.72, mid * 1.28
+        step = SYMBOLS[sym]["book_step"]
+        bid_map: Dict[float, float] = defaultdict(float)
+        ask_map: Dict[float, float] = defaultdict(float)
+        # Non-overlapping bid/ask bucketing: bids strictly <= floor(mid), asks strictly >= floor(mid)+step -> Inv=False always!
+        bid_ceil_bucket = bucket_price(mid, step)
+        ask_floor_bucket = round(bid_ceil_bucket + step, 6)
+        for vname, v in active.items():
+            v_mid = v.get("mid", 0.0)
+            off = (mid - v_mid) if (vname != "BN-P" and v_mid > 0 and abs(mid - v_mid) <= mid * 0.015) else 0.0
+            for p, u in v["b"]:
+                ap = p + off
+                if lo_cut <= ap <= mid:
+                    bp = min(bid_ceil_bucket, bucket_price(ap, step))
+                    bid_map[bp] += u
+            for p, u in v["a"]:
+                ap = p + off
+                if mid <= ap <= hi_cut:
+                    ap_b = max(ask_floor_bucket, round(math.ceil(ap / step) * step, 6))
+                    ask_map[ap_b] += u
+        bids = sorted([[p, round(u, 2)] for p, u in bid_map.items()], key=lambda x: -x[0])
+        asks = sorted([[p, round(u, 2)] for p, u in ask_map.items()], key=lambda x: x[0])
+        self.depth[sym] = {
+            "sym": sym, "mid": mid, "venues": sorted(active.keys()),
+            "bids": bids, "asks": asks, "ts": now_ms,
+        }
+
+    def record_book_snapshot(self, sym: str):
+        d = self.depth.get(sym)
+        if not d or not d["bids"] or not d["asks"]:
+            return
+        bar_t = (d["ts"] // 60_000) * 60_000
+        bmap = self.ram_book[sym][bar_t]
+        all_prices: Dict[float, List[float]] = {}
+        for p, u in d["bids"]:
+            all_prices[p] = [u, 0.0]
+        for p, u in d["asks"]:
+            if p in all_prices:
+                all_prices[p][1] = u
+            else:
+                all_prices[p] = [0.0, u]
+        for pr, (bu, au) in all_prices.items():
+            if bu + au > 0:
+                acc = bmap.get(pr)
+                if acc is None:
+                    bmap[pr] = [bu, au, 1]
+                else:
+                    acc[0] += bu
+                    acc[1] += au
+                    acc[2] += 1
+        self.dirty_book.add((sym, bar_t))
+        self.book_snapshot_count += 1
+        # Evict RAM minutes older than 72h
+        cutoff = bar_t - 72 * 3_600_000
+        if len(self.ram_book[sym]) > 4400:
+            for old_t in [t for t in self.ram_book[sym] if t < cutoff]:
+                del self.ram_book[sym][old_t]
+
+
+STATE = RecorderState()
+
+
+# -------------------- LIVE WEBSOCKET COLLECTORS --------------------
+async def ws_binance_perp():
+    streams = "/".join(f"{s.lower()}@aggTrade" for s in SYMBOLS)
+    url = f"wss://fstream.binance.com/market/stream?streams={streams}"
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                STATE.ws_venues.add("BN-P")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    d = msg.get("data")
+                    if d and "p" in d:
+                        STATE.ingest_live_trade(d["s"], float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), "BN-P")
+        except Exception:
+            STATE.ws_venues.discard("BN-P")
+            await asyncio.sleep(3)
+
+
+async def ws_binance_spot():
+    streams = "/".join(f"{s.lower()}@aggTrade" for s in SYMBOLS)
+    url = f"wss://stream.binance.com:9443/stream?streams={streams}"
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                STATE.ws_venues.add("BN-S")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    d = msg.get("data")
+                    if d and "p" in d:
+                        STATE.ingest_live_trade(d["s"], float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), "BN-S")
+        except Exception:
+            STATE.ws_venues.discard("BN-S")
+            await asyncio.sleep(3)
+
+
+async def ws_bybit():
+    url = "wss://stream.bybit.com/v5/public/linear"
+    args = [f"publicTrade.{s}" for s in SYMBOLS]
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                await ws.send(json.dumps({"op": "subscribe", "args": args}))
+                STATE.ws_venues.add("BYB")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    data = msg.get("data")
+                    if isinstance(data, list):
+                        for t in data:
+                            s = t.get("s")
+                            if s in SYMBOLS:
+                                STATE.ingest_live_trade(
+                                    s, float(t["p"]), float(t["v"]), t.get("S") == "Sell", int(t["T"]), "BYB"
+                                )
+        except Exception:
+            STATE.ws_venues.discard("BYB")
+            await asyncio.sleep(3)
+
+
+async def ws_hyperliquid():
+    url = "wss://api.hyperliquid.xyz/ws"
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                for cfg in SYMBOLS.values():
+                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": cfg["hl"]}}))
+                STATE.ws_venues.add("HL")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("channel") == "trades" and isinstance(msg.get("data"), list):
+                        for t in msg["data"]:
+                            sym = HL_TO_SYM.get(t.get("coin"))
+                            if sym:
+                                STATE.ingest_live_trade(
+                                    sym, float(t["px"]), float(t["sz"]), t.get("side") == "A", int(t["time"]), "HL"
+                                )
+        except Exception:
+            STATE.ws_venues.discard("HL")
+            await asyncio.sleep(3)
+
+
+async def ws_coinbase():
+    url = "wss://ws-feed.exchange.coinbase.com"
+    products = list(CB_TO_SYM.keys())
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                await ws.send(json.dumps({"type": "subscribe", "product_ids": products, "channels": ["matches"]}))
+                STATE.ws_venues.add("CB")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("type") in ("match", "last_match"):
+                        sym = CB_TO_SYM.get(msg.get("product_id"))
+                        if sym:
+                            ts_ms = int(time.time() * 1000)
+                            # In Coinbase matches, side == "buy" means maker was buy -> taker sold
+                            STATE.ingest_live_trade(
+                                sym, float(msg["price"]), float(msg["size"]), msg.get("side") == "buy", ts_ms, "CB"
+                            )
+        except Exception:
+            STATE.ws_venues.discard("CB")
+            await asyncio.sleep(4)
+
+
+# -------------------- REAL MULTI-EXCHANGE ORDER BOOK RECORDER --------------------
+async def fetch_json(session: aiohttp.ClientSession, url: str, method: str = "GET", payload: dict = None, timeout: float = 4.5):
+    try:
+        t = aiohttp.ClientTimeout(total=timeout)
+        if method == "POST":
+            async with session.post(url, json=payload, timeout=t) as r:
+                if r.status == 200:
+                    return await r.json()
+        else:
+            async with session.get(url, timeout=t) as r:
+                if r.status == 200:
+                    return await r.json()
+    except Exception:
+        return None
+    return None
+
+
+async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_heavy: bool):
+    cfg = SYMBOLS[sym]
+    now_ms = int(time.time() * 1000)
+
+    def store(venue: str, bids: list, asks: list):
+        if not bids or not asks:
+            return
+        mid = 0.5 * (bids[0][0] + asks[0][0])
+        if mid > 0:
+            STATE.venue_books[sym][venue] = {"b": bids, "a": asks, "mid": mid, "ts": now_ms}
+
+    async def get_bnp():
+        if now_ms - STATE.ws_depth_ts.get((sym, "BN-P"), 0) < 10_000:
+            return
+        d = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/depth?symbol={sym}&limit=1000")
+        if d and d.get("bids") and d.get("asks"):
+            store("BN-P", [[float(p), float(p) * float(q)] for p, q in d["bids"]],
+                  [[float(p), float(p) * float(q)] for p, q in d["asks"]])
+
+    async def get_byb():
+        if now_ms - STATE.ws_depth_ts.get((sym, "BYB"), 0) < 10_000:
+            return
+        d = await fetch_json(session, f"https://api.bybit.com/v5/market/orderbook?category=linear&symbol={sym}&limit=500")
+        res = d.get("result") if isinstance(d, dict) else None
+        if res and res.get("b") and res.get("a"):
+            store("BYB", [[float(p), float(p) * float(q)] for p, q in res["b"]],
+                  [[float(p), float(p) * float(q)] for p, q in res["a"]])
+
+    async def get_hl():
+        hl_ws_live = (now_ms - STATE.ws_depth_ts.get((sym, "HL"), 0)) < 10_000
+        d3 = await fetch_json(session, "https://api.hyperliquid.xyz/info", "POST",
+                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 3})
+        d4 = None if hl_ws_live else await fetch_json(session, "https://api.hyperliquid.xyz/info", "POST",
+                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 4})
+        lv4 = d4.get("levels") if isinstance(d4, dict) else None
+        lv3 = d3.get("levels") if isinstance(d3, dict) else None
+        bids, asks = [], []
+        min_b4, max_a4 = float("inf"), 0.0
+        if hl_ws_live:
+            hb = STATE.venue_books.get(sym, {}).get("HL")
+            if hb and hb.get("b") and hb.get("a"):
+                min_b4 = min(r[0] for r in hb["b"])
+                max_a4 = max(r[0] for r in hb["a"])
+        elif lv4 and len(lv4) >= 2 and lv4[0] and lv4[1]:
+            for x in lv4[0]:
+                p = float(x["px"])
+                bids.append([p, p * float(x["sz"])])
+                if p < min_b4: min_b4 = p
+            for x in lv4[1]:
+                p = float(x["px"])
+                asks.append([p, p * float(x["sz"])])
+                if p > max_a4: max_a4 = p
+        # Distribute coarse HL3 outer liquidity evenly across book_step sub-buckets (zero 4x spikes!)
+        far_bids, far_asks = [], []
+        if lv3 and len(lv3) >= 2 and lv3[0] and lv3[1]:
+            bstep = cfg["book_step"]
+            def spread_coarse(p_val: float, usd_val: float, is_bid: bool):
+                if p_val <= 0 or usd_val <= 0:
+                    return
+                c_step = 10.0 ** (math.floor(math.log10(p_val)) - 2)
+                n_sub = max(1, min(20, int(round(c_step / bstep))))
+                sub_u = usd_val / n_sub
+                start_p = p_val - 0.5 * c_step + 0.5 * bstep
+                target = (far_bids if hl_ws_live else bids) if is_bid else (far_asks if hl_ws_live else asks)
+                for k_i in range(n_sub):
+                    sp = start_p + k_i * bstep
+                    if is_bid and (min_b4 == float("inf") or sp < min_b4 * 0.9999):
+                        target.append([sp, sub_u])
+                    elif (not is_bid) and (max_a4 == 0.0 or sp > max_a4 * 1.0001):
+                        target.append([sp, sub_u])
+            for x in lv3[0]:
+                p = float(x["px"])
+                if min_b4 == float("inf") or p < min_b4 * 0.9999:
+                    spread_coarse(p, p * float(x["sz"]), True)
+            for x in lv3[1]:
+                p = float(x["px"])
+                if max_a4 == 0.0 or p > max_a4 * 1.0001:
+                    spread_coarse(p, p * float(x["sz"]), False)
+        if hl_ws_live:
+            if far_bids and far_asks:
+                far_bids.sort(key=lambda r: -r[0]); far_asks.sort(key=lambda r: r[0])
+                hb = STATE.venue_books.get(sym, {}).get("HL")
+                mid_ref = hb["mid"] if hb else 0.5 * (far_bids[0][0] + far_asks[0][0])
+                STATE.venue_books[sym]["HL-FAR"] = {"b": far_bids, "a": far_asks, "mid": mid_ref, "ts": now_ms}
+        elif bids and asks:
+            bids.sort(key=lambda r: -r[0])
+            asks.sort(key=lambda r: r[0])
+            store("HL", bids, asks)
+
+    async def get_bg():
+        d = await fetch_json(session, f"https://api.bitget.com/api/v2/mix/market/merge-depth?productType=USDT-FUTURES&symbol={sym}&limit=100")
+        dt = d.get("data") if isinstance(d, dict) else None
+        if dt and dt.get("bids") and dt.get("asks"):
+            store("BG", [[float(p), float(p) * float(q)] for p, q in dt["bids"]],
+                  [[float(p), float(p) * float(q)] for p, q in dt["asks"]])
+
+    tasks = [get_bnp(), get_byb(), get_hl(), get_bg()]
+
+    if include_heavy:
+        async def get_bns():
+            d = await fetch_json(session, f"https://api.binance.com/api/v3/depth?symbol={sym}&limit=1000", timeout=5.0)
+            if d and d.get("bids") and d.get("asks"):
+                store("BN-S", [[float(p), float(p) * float(q)] for p, q in d["bids"]],
+                      [[float(p), float(p) * float(q)] for p, q in d["asks"]])
+
+        async def get_cb():
+            if not cfg["cb"]:
+                return
+            d = await fetch_json(session, f"https://api.exchange.coinbase.com/products/{cfg['cb']}/book?level=2", timeout=5.5)
+            if d and d.get("bids") and d.get("asks"):
+                store("CB", [[float(r[0]), float(r[0]) * float(r[1])] for r in d["bids"]],
+                      [[float(r[0]), float(r[0]) * float(r[1])] for r in d["asks"]])
+
+        async def get_krk():
+            if not cfg["krk"]:
+                return
+            d = await fetch_json(session, f"https://api.kraken.com/0/public/Depth?pair={cfg['krk']}&count=500", timeout=5.5)
+            res = d.get("result") if isinstance(d, dict) else None
+            if res:
+                bk = next(iter(res.values()), None)
+                if bk and bk.get("bids") and bk.get("asks"):
+                    store("KRK", [[float(r[0]), float(r[0]) * float(r[1])] for r in bk["bids"]],
+                          [[float(r[0]), float(r[0]) * float(r[1])] for r in bk["asks"]])
+
+        async def get_okx():
+            d = await fetch_json(session, f"https://www.okx.com/api/v5/market/books?instId={cfg['okx']}&sz=400", timeout=2.5)
+            dt = d.get("data") if isinstance(d, dict) else None
+            if dt and dt[0].get("bids") and dt[0].get("asks"):
+                ct = cfg["okx_ct"]
+                store("OKX", [[float(r[0]), float(r[0]) * float(r[1]) * ct] for r in dt[0]["bids"]],
+                      [[float(r[0]), float(r[0]) * float(r[1]) * ct] for r in dt[0]["asks"]])
+
+        tasks.extend([get_bns(), get_cb(), get_krk(), get_okx()])
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+    STATE.rebuild_depth(sym)
+    STATE.record_book_snapshot(sym)
+
+
+async def ws_depth_bnp():
+    """Real-time 100ms Binance Futures L2 Orderbook WebSocket (50x faster than REST!)."""
+    streams = "/".join(f"{s.lower()}@depth@100ms" for s in SYMBOLS)
+    url = f"wss://fstream.binance.com/market/stream?streams={streams}"
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
+
+    async def seed_all():
+        async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowDepth/1.0"}) as session:
+            for s in SYMBOLS:
+                d = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/depth?symbol={s}&limit=1000", timeout=5.0)
+                if d and d.get("bids") and d.get("asks"):
+                    bm = {float(p): float(q) for p, q in d["bids"] if float(q) > 0}
+                    am = {float(p): float(q) for p, q in d["asks"] if float(q) > 0}
+                    books[s] = (bm, am)
+
+    while True:
+        try:
+            await seed_all()
+            last_seed = time.time()
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
+                async for raw in ws:
+                    if time.time() - last_seed > 240.0:
+                        asyncio.create_task(seed_all())
+                        last_seed = time.time()
+                    msg = json.loads(raw)
+                    d = msg.get("data")
+                    if not d or "s" not in d:
+                        continue
+                    s = d["s"]
+                    if s not in books:
+                        continue
+                    bm, am = books[s]
+                    for p_s, q_s in d.get("b", ()):
+                        p, q = float(p_s), float(q_s)
+                        if q <= 0: bm.pop(p, None)
+                        else: bm[p] = q
+                    for p_s, q_s in d.get("a", ()):
+                        p, q = float(p_s), float(q_s)
+                        if q <= 0: am.pop(p, None)
+                        else: am[p] = q
+                    if bm and am:
+                        best_b = max(bm.keys())
+                        best_a = min(am.keys())
+                        # Prevent stale crossed levels during ultra-fast sweeps
+                        if best_b >= best_a:
+                            for k in [k for k in bm if k >= best_a]: bm.pop(k, None)
+                            if not bm: continue
+                            best_b = max(bm.keys())
+                        mid = 0.5 * (best_b + best_a)
+                        now_ms = int(time.time() * 1000)
+                        lo_c, hi_c = mid * 0.85, mid * 1.15
+                        b_arr = [[p, p * q] for p, q in bm.items() if p >= lo_c]
+                        a_arr = [[p, p * q] for p, q in am.items() if p <= hi_c]
+                        b_arr.sort(key=lambda r: -r[0])
+                        a_arr.sort(key=lambda r: r[0])
+                        STATE.venue_books[s]["BN-P"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
+                        STATE.ws_depth_ts[(s, "BN-P")] = now_ms
+        except Exception:
+            await asyncio.sleep(2.5)
+
+
+async def ws_depth_byb():
+    """Real-time Bybit Linear 200-level Orderbook WebSocket."""
+    url = "wss://stream.bybit.com/v5/public/linear"
+    args = [f"orderbook.200.{s}" for s in SYMBOLS]
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
+                await ws.send(json.dumps({"op": "subscribe", "args": args}))
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    tp = msg.get("topic", "")
+                    if not tp.startswith("orderbook."):
+                        continue
+                    d = msg.get("data")
+                    if not isinstance(d, dict):
+                        continue
+                    s = d.get("s")
+                    if s not in books:
+                        continue
+                    bm, am = books[s]
+                    if msg.get("type") == "snapshot":
+                        bm.clear(); am.clear()
+                    for p_s, q_s in d.get("b", ()):
+                        p, q = float(p_s), float(q_s)
+                        if q <= 0: bm.pop(p, None)
+                        else: bm[p] = q
+                    for p_s, q_s in d.get("a", ()):
+                        p, q = float(p_s), float(q_s)
+                        if q <= 0: am.pop(p, None)
+                        else: am[p] = q
+                    if bm and am:
+                        best_b, best_a = max(bm.keys()), min(am.keys())
+                        if best_b < best_a:
+                            mid = 0.5 * (best_b + best_a)
+                            now_ms = int(time.time() * 1000)
+                            b_arr = sorted([[p, p * q] for p, q in bm.items()], key=lambda r: -r[0])
+                            a_arr = sorted([[p, p * q] for p, q in am.items()], key=lambda r: r[0])
+                            STATE.venue_books[s]["BYB"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
+                            STATE.ws_depth_ts[(s, "BYB")] = now_ms
+        except Exception:
+            await asyncio.sleep(3.0)
+
+
+async def ws_depth_hl():
+    """Real-time Hyperliquid L2 Book WebSocket (nSigFigs=4 fine granularity)."""
+    url = "wss://api.hyperliquid.xyz/ws"
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
+                for cfg in SYMBOLS.values():
+                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 4}}))
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("channel") != "l2Book":
+                        continue
+                    d = msg.get("data") or {}
+                    sym = HL_TO_SYM.get(d.get("coin"))
+                    lvs = d.get("levels")
+                    if not sym or not lvs or len(lvs) < 2 or not lvs[0] or not lvs[1]:
+                        continue
+                    b_arr = [[float(x["px"]), float(x["px"]) * float(x["sz"])] for x in lvs[0]]
+                    a_arr = [[float(x["px"]), float(x["px"]) * float(x["sz"])] for x in lvs[1]]
+                    if b_arr and a_arr:
+                        mid = 0.5 * (b_arr[0][0] + a_arr[0][0])
+                        now_ms = int(time.time() * 1000)
+                        STATE.venue_books[sym]["HL"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
+                        STATE.ws_depth_ts[(sym, "HL")] = now_ms
+        except Exception:
+            await asyncio.sleep(3.0)
+
+
+async def depth_push_loop():
+    """Rebuilds live consolidated L2 depth and pushes to active browser WS clients at 200ms (5 FPS)!"""
+    while True:
+        try:
+            for sym, clients in list(STATE.clients.items()):
+                if not clients:
+                    continue
+                STATE.rebuild_depth(sym)
+                d = STATE.depth.get(sym)
+                if not d or not d.get("mid"):
+                    continue
+                mid = d["mid"]
+                # Send compact +-5% live depth window over WS for ultra-fast <5KB frame pushes!
+                lo_p, hi_p = mid * 0.95, mid * 1.05
+                payload = json.dumps({
+                    "type": "depth",
+                    "sym": sym,
+                    "depth": {
+                        "sym": sym, "mid": mid, "venues": d["venues"], "ts": d["ts"],
+                        "ws_fast": True,
+                        "bids": [x for x in d["bids"] if x[0] >= lo_p],
+                        "asks": [x for x in d["asks"] if x[0] <= hi_p],
+                    },
+                }, separators=(",", ":"))
+                for ws in list(clients):
+                    asyncio.create_task(STATE._safe_send(ws, sym, payload))
+        except Exception:
+            pass
+        await asyncio.sleep(0.20)
+
+
+async def orderbook_recorder_loop():
+    cycle = 0
+    async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowPro/1.0"}) as session:
+        while True:
+            include_heavy = (cycle % 2 == 0)
+            for sym in SYMBOLS:
+                await poll_symbol_books(session, sym, include_heavy)
+                await asyncio.sleep(0.4)
+            cycle += 1
+            await asyncio.sleep(6.0)
+
+
+async def db_flush_loop():
+    while True:
+        await asyncio.sleep(3.0)
+        await asyncio.to_thread(STATE.flush_to_db)
+
+
+# -------------------- REAL HISTORICAL AGGTRADES BACKFILL --------------------
+async def backfill_symbol_range(sym: str, start_ms: int, end_ms: int, max_pages: int = 35) -> dict:
+    """Fetches real historical Binance Futures aggTrades newest-first for [start_ms, end_ms] and saves 1m clusters."""
+    if sym not in SYMBOLS:
+        return {"error": "unknown symbol"}
+    if sym in STATE.backfill_busy:
+        return {"status": "busy", "sym": sym}
+
+    STATE.backfill_busy.add(sym)
+    cfg = SYMBOLS[sym]
+    step = cfg["base_step"]
+    whale_usd = cfg["whale_usd"]
+
+    now_ms = int(time.time() * 1000)
+    now_min = (now_ms // 60_000) * 60_000
+    start_m = (start_ms // 60_000) * 60_000
+    end_m = min((end_ms // 60_000) * 60_000, now_min)
+
+    existing = set(
+        r[0] for r in STATE.db.execute(
+            "SELECT bar_t FROM backfill_done WHERE sym=? AND bar_t BETWEEN ? AND ?",
+            (sym, start_m, end_m),
+        ).fetchall()
+    )
+    missing_mins = [m for m in range(start_m, end_m + 1, 60_000) if m not in existing]
+    if not missing_mins:
+        STATE.backfill_busy.discard(sym)
+        return {"status": "cached", "sym": sym, "trades": 0, "minutes": 0}
+
+    buckets: Dict[Tuple[int, float], List[float]] = {}
+    bigs: List[Tuple[str, int, float, float, int, str]] = []
+    completed_mins: Set[int] = set()
+    touched_mins: Set[int] = set()
+    total_trades = 0
+    pages = 0
+
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowPro/1.0"}) as session:
+            # Walk newest-first in 15-minute slices so visible/recent candles fill immediately
+            while pages < max_pages and missing_mins:
+                slice_end_m = missing_mins[-1]
+                slice_start_m = max(missing_mins[0], slice_end_m - 14 * 60_000)
+                fetch_end = min(slice_end_m + 59_999, now_ms)
+
+                cursor_ms = slice_start_m
+                last_id: Optional[int] = None
+                slice_complete = False
+
+                while pages < max_pages and cursor_ms <= fetch_end:
+                    if last_id is not None:
+                        url = f"https://fapi.binance.com/fapi/v1/aggTrades?symbol={sym}&fromId={last_id + 1}&limit=1000"
+                    else:
+                        url = f"https://fapi.binance.com/fapi/v1/aggTrades?symbol={sym}&startTime={cursor_ms}&limit=1000"
+                    data = await fetch_json(session, url, timeout=6.0)
+                    if not isinstance(data, list) or not data:
+                        slice_complete = True
+                        break
+                    pages += 1
+                    reached_end = False
+                    for tr in data:
+                        t = int(tr["T"])
+                        if t > fetch_end:
+                            reached_end = True
+                            break
+                        p = float(tr["p"])
+                        q = float(tr["q"])
+                        usd = p * q
+                        is_sell = bool(tr["m"])
+                        bm = (t // 60_000) * 60_000
+                        pr = bucket_price(p, step)
+                        k = (bm, pr)
+                        acc = buckets.get(k)
+                        if acc is None:
+                            acc = [0.0, 0.0, 0]
+                            buckets[k] = acc
+                        if is_sell:
+                            acc[1] += usd
+                        else:
+                            acc[0] += usd
+                        acc[2] += 1
+                        touched_mins.add(bm)
+                        total_trades += 1
+                        if usd >= whale_usd:
+                            bigs.append((sym, t, p, usd, 1 if is_sell else 0, "BN-P"))
+
+                    last_id = int(data[-1]["a"])
+                    cursor_ms = int(data[-1]["T"])
+                    if reached_end or len(data) < 1000:
+                        slice_complete = True
+                        break
+                    await asyncio.sleep(0.04)
+
+                # Mark fully fetched completed minutes in this slice
+                if slice_complete:
+                    for m in range(slice_start_m, slice_end_m + 1, 60_000):
+                        if m < now_min:
+                            completed_mins.add(m)
+                else:
+                    for m in range(slice_start_m, slice_end_m + 1, 60_000):
+                        if m < now_min and m + 60_000 <= cursor_ms:
+                            completed_mins.add(m)
+
+                missing_mins = [m for m in missing_mins if m < slice_start_m]
+
+        if buckets or completed_mins:
+            cur = STATE.db.cursor()
+            for m in touched_mins:
+                cur.execute("DELETE FROM footprint_1m WHERE sym=? AND bar_t=? AND source='backfill'", (sym, m))
+            if buckets:
+                cur.executemany(
+                    """
+                    INSERT INTO footprint_1m (sym, bar_t, price_row, source, buy_usd, sell_usd, trades)
+                    VALUES (?, ?, ?, 'backfill', ?, ?, ?)
+                    """,
+                    [(sym, bm, pr, v[0], v[1], int(v[2])) for (bm, pr), v in buckets.items()],
+                )
+            if completed_mins:
+                cur.executemany(
+                    "INSERT OR IGNORE INTO backfill_done (sym, bar_t) VALUES (?, ?)",
+                    [(sym, m) for m in sorted(completed_mins)],
+                )
+            if bigs:
+                cur.executemany(
+                    "INSERT OR IGNORE INTO big_trades (sym, ts, price, usd, is_sell, venue) VALUES (?, ?, ?, ?, ?, ?)",
+                    bigs,
+                )
+            STATE.db.commit()
+            # Mirror backfilled bars directly into RAM cache
+            for m in touched_mins:
+                STATE.ram_fp[sym][m]["backfill"] = {}
+            for (bm, pr), v in buckets.items():
+                STATE.ram_fp[sym][bm]["backfill"][pr] = [v[0], v[1], int(v[2])]
+            if bigs:
+                rb = STATE.ram_big[sym]
+                for _, ts_b, p_b, u_b, s_b, v_b in bigs:
+                    rb.append((ts_b, p_b, u_b, s_b, v_b))
+                rb.sort(key=lambda x: -x[0])
+                if len(rb) > 500:
+                    del rb[500:]
+
+        res = {
+            "status": "ok", "sym": sym, "trades": total_trades,
+            "pages": pages, "minutes": len(completed_mins),
+        }
+        STATE.backfill_status[sym] = res
+        return res
+    finally:
+        STATE.backfill_busy.discard(sym)
+
+
+# -------------------- FASTAPI APP --------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    tasks = [
+        asyncio.create_task(asyncio.to_thread(STATE.load_ram_from_db)),
+        asyncio.create_task(ws_binance_perp()),
+        asyncio.create_task(ws_binance_spot()),
+        asyncio.create_task(ws_bybit()),
+        asyncio.create_task(ws_hyperliquid()),
+        asyncio.create_task(ws_coinbase()),
+        asyncio.create_task(ws_depth_bnp()),
+        asyncio.create_task(ws_depth_byb()),
+        asyncio.create_task(ws_depth_hl()),
+        asyncio.create_task(depth_push_loop()),
+        asyncio.create_task(orderbook_recorder_loop()),
+        asyncio.create_task(db_flush_loop()),
+        asyncio.create_task(scanner_watcher_loop()),
+    ]
+    yield
+    STATE.flush_to_db()
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(title="OrderFlow Pro Recorder", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+)
+
+
+@app.get("/")
+async def serve_index():
+    return FileResponse(str(INDEX_PATH))
+
+
+def build_status_ram(sym: str) -> dict:
+    d = STATE.depth.get(sym, {})
+    return {
+        "ok": True,
+        "sym": sym,
+        "uptime_s": int((time.time() * 1000 - STATE.start_ts) / 1000),
+        "ws_venues": sorted(STATE.ws_venues),
+        "book_venues": d.get("venues", []),
+        "footprint_recorded_mins": len(STATE.ram_fp.get(sym, {})),
+        "heatmap_recorded_mins": len(STATE.ram_book.get(sym, {})),
+        "live_trades_ingested": STATE.live_trade_count,
+        "book_snapshots_saved": STATE.book_snapshot_count,
+        "backfill_busy": sym in STATE.backfill_busy,
+        "backfill_last": STATE.backfill_status.get(sym),
+    }
+
+
+def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: float = 0.0) -> dict:
+    tf_ms = TF_MS[tf]
+    row_step = step if step > 0 else SYMBOLS[sym]["base_step"]
+    fp_sym = STATE.ram_fp.get(sym, {})
+
+    bars_out: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
+    bar_sources: Dict[int, Set[str]] = defaultdict(set)
+    bar_min_counts: Dict[int, int] = defaultdict(int)
+
+    for bt, srcs in fp_sym.items():
+        if bt < from_ms or bt > to_ms:
+            continue
+        live_rows = srcs.get("live")
+        bf_rows = srcs.get("backfill")
+        live_v = sum(v[0] + v[1] for v in live_rows.values()) if live_rows else 0.0
+        bf_v = sum(v[0] + v[1] for v in bf_rows.values()) if bf_rows else 0.0
+        chosen = "live" if (live_v > 0 and (bf_v == 0 or live_v >= bf_v * 0.5)) else "backfill"
+        chosen_rows = srcs.get(chosen)
+        if not chosen_rows:
+            continue
+        parent_t = (bt // tf_ms) * tf_ms
+        bar_sources[parent_t].add(chosen)
+        bar_min_counts[parent_t] += 1
+        bmap = bars_out[parent_t]
+        for pr, v in chosen_rows.items():
+            rp = bucket_price(pr, row_step)
+            acc = bmap[rp]
+            acc[0] += v[0]
+            acc[1] += v[1]
+            acc[2] += v[2]
+
+    expected_mins = max(1, tf_ms // 60_000)
+    formatted = {}
+    for pt, rmap in bars_out.items():
+        srcs = bar_sources[pt]
+        src_label = "live" if srcs == {"live"} else ("hybrid" if len(srcs) > 1 else "backfill")
+        cov = min(1.0, bar_min_counts[pt] / expected_mins)
+        formatted[str(pt)] = {
+            "source": src_label,
+            "coverage": round(cov, 2),
+            "rows": sorted(
+                [[p, round(v[0], 2), round(v[1], 2), int(v[2])] for p, v in rmap.items()],
+                key=lambda x: -x[0],
+            ),
+        }
+
+    bigs = [r for r in STATE.ram_big.get(sym, ()) if from_ms <= r[0] <= to_ms]
+    bigs.sort(key=lambda x: -x[2])
+    bigs = bigs[:120]
+
+    return {
+        "sym": sym, "tf": tf, "step": row_step,
+        "bars": formatted,
+        "big_trades": [{"t": r[0], "p": r[1], "usd": round(r[2], 1), "s": r[3], "v": r[4]} for r in bigs],
+    }
+
+
+HM_SPAN_BY_TF = {
+    "1m": 0.035, "5m": 0.06, "15m": 0.10, "1h": 0.16,
+    "4h": 0.28, "8h": 0.28, "12h": 0.28, "1d": 0.28,
+}
+BUNDLE_BYTES_CACHE: Dict[Tuple[str, str, float], Tuple[float, bytes]] = {}
+
+
+def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
+    now = time.time()
+    ck = (sym, tf)
+    cached = STATE.hm_memo.get(ck)
+    if cached and (now - cached[0] < 2.5):
+        out = dict(cached[1])
+        out["live_depth"] = STATE.depth.get(sym)
+        return out
+
+    tf_ms = TF_MS[tf]
+    d = STATE.depth.get(sym) or {}
+    mid = float(d.get("mid") or 0.0)
+    span = HM_SPAN_BY_TF.get(tf, 0.28)
+    lo_p, hi_p = (mid * (1.0 - span), mid * (1.0 + span)) if mid > 0 else (0.0, 1e18)
+
+    bk_sym = STATE.ram_book.get(sym, {})
+    cols: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
+    for bt, bmap in bk_sym.items():
+        if bt < from_ms or bt > to_ms:
+            continue
+        pt = (bt // tf_ms) * tf_ms
+        cmap = cols[pt]
+        for pr, v in bmap.items():
+            if lo_p <= pr <= hi_p and v[2] > 0:
+                acc = cmap[pr]
+                acc[0] += v[0] / v[2]
+                acc[1] += v[1] / v[2]
+                acc[2] += 1
+
+    out_cols = {
+        str(pt): [
+            [p, round(v[0] / v[2], 1), round(v[1] / v[2], 1)]
+            for p, v in rmap.items() if v[2] > 0
+        ]
+        for pt, rmap in cols.items()
+    }
+    res = {
+        "sym": sym, "tf": tf,
+        "book_step": SYMBOLS[sym]["book_step"],
+        "recorded_mins": len(bk_sym),
+        "cols": out_cols,
+        "live_depth": STATE.depth.get(sym),
+    }
+    STATE.hm_memo[ck] = (now, res)
+    return res
+
+
+@app.get("/api/status")
+async def api_status(sym: str = Query("ETHUSDT")):
+    return build_status_ram(sym)
+
+
+@app.get("/api/depth")
+async def api_depth(sym: str = Query("ETHUSDT")):
+    d = STATE.depth.get(sym)
+    if not d:
+        return {"sym": sym, "mid": 0, "venues": [], "bids": [], "asks": [], "ts": 0}
+    return d
+
+
+@app.get("/api/footprints")
+async def api_footprints(
+    sym: str = Query("ETHUSDT"),
+    tf: str = Query("15m"),
+    from_ms: int = Query(...),
+    to_ms: int = Query(...),
+    step: float = Query(0.0),
+):
+    if sym not in SYMBOLS or tf not in TF_MS:
+        return JSONResponse({"error": "invalid params"}, status_code=400)
+    return build_footprints_ram(sym, tf, from_ms, to_ms, step)
+
+
+@app.get("/api/heatmap")
+async def api_heatmap(
+    sym: str = Query("ETHUSDT"),
+    tf: str = Query("15m"),
+    from_ms: int = Query(...),
+    to_ms: int = Query(...),
+):
+    if sym not in SYMBOLS or tf not in TF_MS:
+        return JSONResponse({"error": "invalid params"}, status_code=400)
+    return build_heatmap_ram(sym, tf, from_ms, to_ms)
+
+
+@app.get("/api/bundle")
+async def api_bundle(
+    request: Request,
+    sym: str = Query("ETHUSDT"),
+    tf: str = Query("15m"),
+    from_ms: int = Query(...),
+    to_ms: int = Query(...),
+    step: float = Query(0.0),
+):
+    if sym not in SYMBOLS or tf not in TF_MS:
+        return JSONResponse({"error": "invalid params"}, status_code=400)
+    now = time.time()
+    bk = (sym, tf, step)
+    cached = BUNDLE_BYTES_CACHE.get(bk)
+    if cached and (now - cached[0] < 2.5):
+        raw, gz = cached[1], cached[2]
+    else:
+        payload = {
+            "status": build_status_ram(sym),
+            "footprints": build_footprints_ram(sym, tf, from_ms, to_ms, step),
+            "heatmap": build_heatmap_ram(sym, tf, from_ms, to_ms),
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        gz = gzip.compress(raw, compresslevel=1)
+        BUNDLE_BYTES_CACHE[bk] = (now, raw, gz)
+    if "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        return Response(content=gz, media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(content=raw, media_type="application/json")
+
+
+@app.post("/api/backfill")
+async def api_backfill(
+    sym: str = Query("ETHUSDT"),
+    start_ms: int = Query(...),
+    end_ms: int = Query(...),
+    max_pages: int = Query(30),
+):
+    max_pages = max(1, min(80, max_pages))
+    return await backfill_symbol_range(sym, start_ms, end_ms, max_pages=max_pages)
+
+
+def _calc_ema(vals: List[float], span: int) -> float:
+    a = 2.0 / (span + 1.0)
+    e = vals[0]
+    for x in vals[1:]:
+        e = a * x + (1.0 - a) * e
+    return e
+
+
+def _eval_scanner_bar(ks: list, idx: int) -> Optional[dict]:
+    if idx < 22 or idx >= len(ks):
+        return None
+    hi20 = max(float(ks[k][2]) for k in range(idx - 20, idx))
+    lo20 = min(float(ks[k][3]) for k in range(idx - 20, idx))
+    v_avg = sum(float(ks[k][7]) for k in range(idx - 20, idx)) / 20.0
+    qv = float(ks[idx][7])
+    bv = float(ks[idx][10])
+    vr = qv / max(v_avg, 1e-9)
+    dl = (2.0 * bv - qv) / max(qv, 1e-9)
+    tr_sum = 0.0
+    for k in range(idx - 14, idx):
+        h, l = float(ks[k][2]), float(ks[k][3])
+        pc = float(ks[k - 1][4]) if k > 0 else float(ks[k][4])
+        tr_sum += max(h - l, abs(h - pc), abs(l - pc))
+    atr14 = tr_sum / 14.0
+    cl = float(ks[idx][4])
+    ap = atr14 / max(cl, 1e-9)
+    sl_pct = max(0.018, min(0.08, 3.0 * ap))
+    side = 1 if (cl > hi20 and dl >= 0.05) else (-1 if (cl < lo20 and dl <= -0.05) else 0)
+    score = math.log1p(qv) * abs(dl)
+    return {
+        "cl": cl, "hi20": hi20, "lo20": lo20, "vr": vr, "dl": dl,
+        "sl_pct": sl_pct, "side": side, "score": score, "ts": int(ks[idx][0]),
+        "dist_hi": (cl / hi20 - 1.0) * 100.0, "dist_lo": (cl / lo20 - 1.0) * 100.0,
+    }
+
+
+def _format_scanner_order(r: dict, risk_usd: float) -> dict:
+    ep = r["cl"]
+    sd = ep * r["sl_pct"]
+    is_long = r["side"] == 1
+    sl = ep - sd if is_long else ep + sd
+    tp = ep + sd * 1.2 if is_long else ep - sd * 1.2
+    notional = risk_usd / r["sl_pct"]
+    qty = notional / max(ep, 1e-12)
+    return {
+        "sym": r["sym"],
+        "coin": r["sym"].replace("USDT", ""),
+        "side": "LONG" if is_long else "SHORT",
+        "entry": ep,
+        "sl": sl,
+        "tp": tp,
+        "sl_pct": round(r["sl_pct"] * 100.0, 2),
+        "tp_pct": round(r["sl_pct"] * 120.0, 2),
+        "notional": round(notional, 1),
+        "qty": qty,
+        "risk": round(risk_usd, 2),
+        "vr": round(r["vr"], 2),
+        "dl": round(r["dl"], 3),
+        "score": round(r["score"], 2),
+    }
+
+
+async def run_dualema_scanner(risk_usd: float = 15.0, force: bool = False) -> dict:
+    now = time.time()
+    cached = SCANNER_CACHE.get("data")
+    if not force and cached and (now - float(SCANNER_CACHE.get("ts", 0.0)) < 15.0) and abs(cached.get("risk_usd", 15.0) - risk_usd) < 1e-6:
+        cached["mins_to_close"] = round((3600 - (int(now) % 3600)) / 60.0, 1)
+        return cached
+
+    raw_map: Dict[str, list] = {}
+    sem = asyncio.Semaphore(14)
+
+    async def fetch_one(session: aiohttp.ClientSession, sym: str):
+        lim = 400 if sym == "BTCUSDT" else 50
+        url = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1h&limit={lim}"
+        async with sem:
+            d = await fetch_json(session, url, timeout=5.5)
+            if isinstance(d, list) and len(d) >= 25:
+                raw_map[sym] = d
+
+    async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProScanner/1.0"}) as session:
+        await asyncio.gather(*(fetch_one(session, s) for s in SCANNER_42_COINS), return_exceptions=True)
+
+    btc_ks = raw_map.get("BTCUSDT")
+    if not btc_ks or len(btc_ks) < 170:
+        return {"ok": False, "error": "BTCUSDT klines unavailable"}
+
+    def build_view(offset: int) -> dict:
+        btc_sub = btc_ks[:len(btc_ks) + offset + 1]
+        bc = [float(k[4]) for k in btc_sub]
+        e48 = _calc_ema(bc, 48)
+        e160 = _calc_ema(bc, 160)
+        b_cl = bc[-1]
+        regime_num = 1 if (b_cl > e48 and e48 > e160) else (-1 if (b_cl < e48 and e48 < e160) else 0)
+        regime = "LONG_ONLY" if regime_num == 1 else ("SHORT_ONLY" if regime_num == -1 else "CHOP_NO_TRADE")
+        hits_l, hits_s, near = [], [], []
+        for sym, ks in raw_map.items():
+            r = _eval_scanner_bar(ks, len(ks) + offset)
+            if not r:
+                continue
+            r["sym"] = sym
+            if r["side"] == 1 and r["vr"] >= 1.2:
+                hits_l.append(r)
+            elif r["side"] == -1 and r["vr"] >= 1.2:
+                hits_s.append(r)
+            if regime_num == -1:
+                near.append((r["dist_lo"], sym, r))
+            elif regime_num == 1:
+                near.append((-r["dist_hi"], sym, r))
+            else:
+                near.append((min(abs(r["dist_lo"]), abs(r["dist_hi"])), sym, r))
+
+        aligned = hits_l if regime_num == 1 else (hits_s if regime_num == -1 else [])
+        aligned.sort(key=lambda x: -x["score"])
+        near.sort(key=lambda x: x[0])
+        orders = [_format_scanner_order(r, risk_usd) for r in aligned[:5]] if len(aligned) >= 3 else []
+        watchlist = [
+            {
+                "sym": sym, "coin": sym.replace("USDT", ""), "px": r["cl"],
+                "trigger_px": r["lo20"] if regime_num == -1 else r["hi20"],
+                "op": "<" if regime_num == -1 else ">",
+                "action": "SELL" if regime_num == -1 else ("BUY" if regime_num == 1 else "WAIT"),
+                "rule": (
+                    f"{sym.replace('USDT','')} {'<' if regime_num == -1 else '>'} "
+                    f"{(r['lo20'] if regime_num == -1 else r['hi20']):.6g} = "
+                    f"{'SELL' if regime_num == -1 else ('BUY' if regime_num == 1 else 'WAIT')}"
+                ),
+                "dist_pct": round(r["dist_lo"] if regime_num == -1 else r["dist_hi"], 2),
+                "vr": round(r["vr"], 2), "dl": round(r["dl"], 2), "sl_pct": round(r["sl_pct"] * 100.0, 2),
+                "triggered": (r["side"] == regime_num and r["vr"] >= 1.2) if regime_num != 0 else False,
+            }
+            for _, sym, r in near[:10]
+        ]
+        bar_open = int(btc_sub[-1][0])
+        return {
+            "bar_open_ms": bar_open,
+            "bar_close_ms": bar_open + 3_600_000,
+            "btc": round(b_cl, 1),
+            "ema48": round(e48, 1),
+            "ema160": round(e160, 1),
+            "regime": regime,
+            "long_cnt": len(hits_l),
+            "short_cnt": len(hits_s),
+            "aligned_cnt": len(aligned),
+            "signal_active": len(aligned) >= 3,
+            "orders": orders,
+            "forming": [_format_scanner_order(r, risk_usd) for r in aligned[:5]],
+            "watchlist": watchlist,
+        }
+
+    active_tr, max_tr = _get_trade_slots()
+    res = {
+        "ok": True,
+        "ts": int(now * 1000),
+        "coins_scanned": len(raw_map),
+        "risk_usd": risk_usd,
+        "mins_to_close": round((3600 - (int(now) % 3600)) / 60.0, 1),
+        "closed": build_view(-2),
+        "developing": build_view(-1),
+        "rules": list_scanner_rules(),
+        "agent_connected": len(STATE.scanner_clients),
+        "active_trades": active_tr,
+        "max_trades": max_tr,
+        "slots_full": active_tr >= max_tr,
+    }
+    SCANNER_CACHE["ts"] = now
+    SCANNER_CACHE["data"] = res
+    return res
+
+
+def _get_trade_slots() -> Tuple[int, int]:
+    try:
+        r1 = STATE.db.execute("SELECT v FROM scanner_meta WHERE k='active_trades'").fetchone()
+        r2 = STATE.db.execute("SELECT v FROM scanner_meta WHERE k='max_trades'").fetchone()
+        act = int(r1[0]) if r1 else 0
+        mx = int(r2[0]) if r2 else 5
+        return max(0, act), max(1, mx)
+    except Exception:
+        return 0, 5
+
+
+def _slots_full() -> bool:
+    act, mx = _get_trade_slots()
+    return act >= mx
+
+
+def _is_antigravity_running() -> bool:
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq Antigravity.exe", "/NH"],
+            capture_output=True, text=True, timeout=2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return "antigravity.exe" in (r.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def _play_beep_sync():
+    if not _is_antigravity_running():
+        return
+    try:
+        import winsound
+        for freq, dur in ((740, 130), (988, 130), (1318, 220)):
+            winsound.Beep(freq, dur)
+    except Exception:
+        pass
+
+
+async def play_host_alert():
+    await asyncio.to_thread(_play_beep_sync)
+
+
+async def broadcast_scanner_event(payload: dict):
+    if not STATE.scanner_clients:
+        return
+    msg = json.dumps(payload)
+    dead = []
+    for ws in list(STATE.scanner_clients):
+        try:
+            await ws.send_text(msg)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        STATE.scanner_clients.discard(ws)
+
+
+def list_scanner_rules() -> List[dict]:
+    rows = STATE.db.execute(
+        "SELECT id, sym, op, price, action, triggered, created_ms FROM scanner_rules ORDER BY triggered ASC, id DESC"
+    ).fetchall()
+    return [
+        {
+            "id": r[0], "sym": r[1], "coin": r[1].replace("USDT", ""),
+            "op": r[2], "price": r[3], "action": r[4],
+            "triggered": bool(r[5]), "created_ms": r[6],
+            "label": f"{r[1].replace('USDT','')} {r[2]} {r[3]:.6g} = {r[4]}",
+        }
+        for r in rows
+    ]
+
+
+async def scanner_watcher_loop():
+    await asyncio.sleep(4.0)
+    last_bar_checked = 0
+    last_preclose_checked = 0
+    while True:
+        try:
+            now = int(time.time())
+            sec_into_hr = now % 3600
+            cur_hr_open = (now // 3600) * 3600 * 1000
+
+            # 1. Check custom price rules every 5 seconds via lightweight Binance ticker price
+            active_rules = [r for r in list_scanner_rules() if not r["triggered"]]
+            if active_rules:
+                async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProRules/1.0"}) as session:
+                    tickers = await fetch_json(session, "https://fapi.binance.com/fapi/v1/ticker/price", timeout=4.0)
+                if isinstance(tickers, list):
+                    px_map = {t["symbol"]: float(t["price"]) for t in tickers if "symbol" in t and "price" in t}
+                    fired = []
+                    for r in active_rules:
+                        px = px_map.get(r["sym"])
+                        if px is None:
+                            continue
+                        hit = (px > r["price"]) if r["op"] == ">" else (px < r["price"])
+                        if hit:
+                            STATE.db.execute("UPDATE scanner_rules SET triggered=1 WHERE id=?", (r["id"],))
+                            fired.append({**r, "live_px": px, "triggered": True})
+                    if fired:
+                        STATE.db.commit()
+                        full = _slots_full()
+                        if not full:
+                            asyncio.create_task(play_host_alert())
+                        await broadcast_scanner_event({"type": "rule_triggered", "ts": int(time.time() * 1000), "rules": fired, "muted_max_trades": full})
+
+            # 2. Pre-close 75-second buffer heads-up (sec 3520..3545 = ~1m15s before candle close)
+            if 3520 <= sec_into_hr <= 3550 and last_preclose_checked != cur_hr_open:
+                last_preclose_checked = cur_hr_open
+                res = await run_dualema_scanner(risk_usd=15.0, force=True)
+                dv = res.get("developing") if isinstance(res, dict) else None
+                if dv and dv.get("signal_active"):
+                    full = _slots_full()
+                    if not full:
+                        asyncio.create_task(play_host_alert())
+                    await broadcast_scanner_event({
+                        "type": "preclose_1m_warning",
+                        "ts": int(time.time() * 1000),
+                        "secs_to_close": 3600 - sec_into_hr,
+                        "regime": dv["regime"],
+                        "bar_close_ms": dv["bar_close_ms"],
+                        "aligned_cnt": dv["aligned_cnt"],
+                        "orders": dv["orders"],
+                        "muted_max_trades": full,
+                    })
+
+            # 3. Confirmed 1h Dual-EMA batch right after candle close (sec 6..55 into the new hour)
+            if 6 <= sec_into_hr <= 55 and last_bar_checked != cur_hr_open:
+                last_bar_checked = cur_hr_open
+                res = await run_dualema_scanner(risk_usd=15.0, force=True)
+                cl = res.get("closed") if isinstance(res, dict) else None
+                if cl and cl.get("signal_active") and cl["bar_open_ms"] != STATE.last_alerted_bar_ms:
+                    STATE.last_alerted_bar_ms = cl["bar_open_ms"]
+                    full = _slots_full()
+                    if not full:
+                        asyncio.create_task(play_host_alert())
+                    await broadcast_scanner_event({
+                        "type": "closed_1h_signal",
+                        "ts": int(time.time() * 1000),
+                        "regime": cl["regime"],
+                        "bar_close_ms": cl["bar_close_ms"],
+                        "aligned_cnt": cl["aligned_cnt"],
+                        "orders": cl["orders"],
+                        "muted_max_trades": full,
+                    })
+            # 4. Check BTC & ETH 1m Held-Wall + Delta + 3x Imb + POC scalp every minute (sec 4..18 into each minute)
+            sec_into_min = now % 60
+            cur_min_open = (now // 60) * 60 * 1000
+            if 4 <= sec_into_min <= 20:
+                sc1 = await evaluate_btc_eth_1m_scalp(risk_usd=10.0)
+                new_sigs = []
+                for it in sc1.get("items", []):
+                    if it.get("signal") and STATE.last_scalp_bar.get(it["sym"]) != it["bar_t"]:
+                        STATE.last_scalp_bar[it["sym"]] = it["bar_t"]
+                        sig_rec = {**it["signal"], "ts": int(time.time() * 1000), "bar_t": it["bar_t"]}
+                        STATE.scalp_alerts.insert(0, sig_rec)
+                        STATE.scalp_alerts = STATE.scalp_alerts[:12]
+                        new_sigs.append(sig_rec)
+                if new_sigs:
+                    await broadcast_scanner_event({
+                        "type": "scalp_1m_signal",
+                        "ts": int(time.time() * 1000),
+                        "signals": new_sigs,
+                    })
+            # 5. Check Exness BTC/ETH Orderflow+Heatmap signals & Risk-Free Pyramiding triggers every 15s
+            if sec_into_min % 15 < 5:
+                ex_res = await evaluate_exness_bot(risk_inr=550.0, inr_rate=104.0, force=False)
+                ex_events = []
+                should_beep = False
+                for it in ex_res.get("signals", []):
+                    if it.get("actionable"):
+                        sig_k = f"{it['sym']}|{it['side']}"
+                        prev_k = STATE.exness_last_sig.get(it["sym"])
+                        if prev_k != sig_k:
+                            STATE.exness_last_sig[it["sym"]] = sig_k
+                            # Only beep on a real OFF -> ON transition (not on initial boot or periodic 15m ticks)
+                            if prev_k is not None:
+                                ex_events.append({"kind": "entry", "sym": it["sym"], "side": it["side"], "entry": it["entry"], "sl": it["sl"], "tp": it["tp"]})
+                    else:
+                        STATE.exness_last_sig[it["sym"]] = "WAIT"
+                for p in ex_res.get("positions", []):
+                    trig = int(p.get("pyramid_ready_leg", 0))
+                    if trig > int(p.get("stage_alerted", 0)):
+                        STATE.db.execute("UPDATE exness_positions SET stage_alerted=? WHERE id=?", (trig, p["id"]))
+                        STATE.db.commit()
+                        ex_events.append({"kind": "pyramid", "id": p["id"], "sym": p["sym"], "side": p["side"], "leg": trig, "action": p.get("next_action")})
+                        should_beep = True
+                if ex_events:
+                    if should_beep:
+                        asyncio.create_task(play_host_alert())
+                    await broadcast_scanner_event({"type": "exness_alert", "ts": int(time.time() * 1000), "events": ex_events})
+        except Exception as e:
+            print(f"[Scanner watcher error] {e}")
+        await asyncio.sleep(5.0)
+
+
+async def evaluate_btc_eth_1m_scalp(risk_usd: float = 10.0) -> dict:
+    """Evaluates live BTC & ETH 1m Held-Wall + Delta + 3x Imb + POC (1:2 R:R) on real 8-exchange book + 5-exchange ticks."""
+    STATE.flush_to_db()
+    items = []
+    async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowScalp1m/1.0"}) as session:
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            ks = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1m&limit=25", timeout=5.0)
+            if not isinstance(ks, list) or len(ks) < 23:
+                continue
+            # Last closed 1m bar is ks[-2]
+            bar = ks[-2]
+            bt = int(bar[0])
+            o, h, l, c = float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])
+            qv, bv = float(bar[7]), float(bar[10])
+            v_avg = sum(float(ks[k][7]) for k in range(len(ks) - 22, len(ks) - 2)) / 20.0
+            vr = qv / max(v_avg, 1e-9)
+            dl = (2.0 * bv - qv) / max(qv, 1e-9)
+
+            # Footprint 3x diagonal imbalances + POC from real DB (live preferred)
+            fp_rows = STATE.db.execute(
+                "SELECT price_row, buy_usd, sell_usd FROM footprint_1m WHERE sym=? AND bar_t=? AND source='live'",
+                (sym, bt),
+            ).fetchall()
+            poc_p = c
+            buy_imb = sell_imb = 0
+            if fp_rows:
+                srows = sorted(fp_rows, key=lambda x: -x[0])
+                poc_p = max(srows, key=lambda x: x[1] + x[2])[0]
+                min_u = sum(x[1] + x[2] for x in srows) * 0.02
+                for j in range(len(srows)):
+                    bj, sj = srows[j][1], srows[j][2]
+                    if j + 1 < len(srows) and bj >= min_u and bj >= srows[j + 1][2] * 3.0:
+                        buy_imb += 1
+                    if j > 0 and sj >= min_u and sj >= srows[j - 1][1] * 3.0:
+                        sell_imb += 1
+
+            # 8-exchange book_1m held-wall persistence check (bt vs bt - 60s)
+            def load_bk(t_ms):
+                return {
+                    r[0]: (r[1] / r[3], r[2] / r[3])
+                    for r in STATE.db.execute(
+                        "SELECT price_row, bid_sum, ask_sum, samples FROM book_1m WHERE sym=? AND bar_t=? AND samples>0",
+                        (sym, t_ms),
+                    ).fetchall()
+                }
+            cur_bk = load_bk(bt)
+            prv_bk = load_bk(bt - 60_000)
+            step = SYMBOLS[sym]["book_step"]
+
+            bid_vals, ask_vals = [], []
+            top_bid = (0.0, 0.0)
+            top_ask = (0.0, 0.0)
+            for pr, (bu, au) in cur_bk.items():
+                dist = (pr - c) / c
+                if -0.010 <= dist <= 0.0005 and bu > 0:
+                    bid_vals.append(bu)
+                    if -0.0040 <= dist <= 0.0005 and bu > top_bid[0]:
+                        top_bid = (bu, pr)
+                if -0.0005 <= dist <= 0.010 and au > 0:
+                    ask_vals.append(au)
+                    if -0.0005 <= dist <= 0.0040 and au > top_ask[0]:
+                        top_ask = (au, pr)
+
+            bid_vals.sort(); ask_vals.sort()
+            med_b = bid_vals[len(bid_vals) // 2] if bid_vals else 1e12
+            med_a = ask_vals[len(ask_vals) // 2] if ask_vals else 1e12
+
+            def prev_max(pr, is_bid):
+                best = 0.0
+                for d in (-step, 0.0, step):
+                    v = prv_bk.get(round(pr + d, 6))
+                    if v:
+                        best = max(best, v[0] if is_bid else v[1])
+                return best
+
+            b_held = top_bid[0] >= med_b * 2.5 and prev_max(top_bid[1], True) >= top_bid[0] * 0.70 and ((c - top_bid[1]) / c <= 0.0030)
+            a_held = top_ask[0] >= med_a * 2.5 and prev_max(top_ask[1], False) >= top_ask[0] * 0.70 and ((top_ask[1] - c) / c <= 0.0030)
+
+            sig = None
+            side = 0
+            wall_px = 0.0
+            wall_usd = 0.0
+            if b_held and vr >= 1.4 and dl >= 0.15 and buy_imb >= 1 and c > poc_p:
+                side = 1; wall_px = top_bid[1]; wall_usd = top_bid[0]
+            elif a_held and vr >= 1.4 and dl <= -0.15 and sell_imb >= 1 and c < poc_p:
+                side = -1; wall_px = top_ask[1]; wall_usd = top_ask[0]
+
+            if side != 0:
+                raw_sl = (max(0.0, (c - wall_px) / c) if side == 1 else max(0.0, (wall_px - c) / c)) + 0.0012
+                sl_p = max(0.0022, min(0.0060, raw_sl))
+                sl = c * (1 - sl_p) if side == 1 else c * (1 + sl_p)
+                tp = c * (1 + sl_p * 2.0) if side == 1 else c * (1 - sl_p * 2.0)
+                notional = risk_usd / sl_p
+                sig = {
+                    "sym": sym, "coin": sym.replace("USDT", ""),
+                    "side": "LONG" if side == 1 else "SHORT",
+                    "entry": c, "sl": sl, "tp": tp,
+                    "sl_pct": round(sl_p * 100.0, 2), "tp_pct": round(sl_p * 200.0, 2),
+                    "wall_px": wall_px, "wall_usd": round(wall_usd, 0),
+                    "notional": round(notional, 1), "qty": notional / max(c, 1e-9),
+                    "risk": round(risk_usd, 2), "vr": round(vr, 2), "dl": round(dl, 2),
+                }
+
+            items.append({
+                "sym": sym, "coin": sym.replace("USDT", ""), "bar_t": bt, "px": c,
+                "vr": round(vr, 2), "dl": round(dl, 2), "poc": poc_p,
+                "buy_imb": buy_imb, "sell_imb": sell_imb,
+                "bid_wall": {"px": top_bid[1], "usd": round(top_bid[0], 0), "held": b_held},
+                "ask_wall": {"px": top_ask[1], "usd": round(top_ask[0], 0), "held": a_held},
+                "signal": sig,
+            })
+    return {
+        "ok": True, "ts": int(time.time() * 1000), "risk_usd": risk_usd,
+        "items": items, "recent": STATE.scalp_alerts,
+    }
+
+
+@app.get("/api/scalp-1m")
+async def api_scalp_1m(risk: float = Query(10.0)):
+    risk = max(1.0, min(500.0, risk))
+    return await evaluate_btc_eth_1m_scalp(risk_usd=risk)
+
+
+@app.get("/api/scanner")
+async def api_scanner(risk: float = Query(15.0), force: int = Query(0)):
+    risk = max(1.0, min(500.0, risk))
+    return await run_dualema_scanner(risk_usd=risk, force=bool(force))
+
+
+@app.post("/api/scanner/test-sound")
+async def api_scanner_test_sound():
+    asyncio.create_task(play_host_alert())
+    await broadcast_scanner_event({"type": "test_sound", "ts": int(time.time() * 1000)})
+    return {"ok": True, "played": True}
+
+
+@app.get("/api/scanner/rules")
+async def api_get_rules():
+    return {"ok": True, "rules": list_scanner_rules()}
+
+
+@app.post("/api/scanner/rules")
+async def api_add_rule(
+    sym: str = Query(...),
+    op: str = Query(...),
+    price: float = Query(...),
+    action: str = Query(...),
+):
+    s = sym.upper().strip()
+    if not s.endswith("USDT"):
+        s += "USDT"
+    o = ">" if op.strip() in (">", "gt", ">=") else "<"
+    a = action.upper().strip()
+    if a not in ("BUY", "SELL", "LONG", "SHORT"):
+        a = "BUY" if o == ">" else "SELL"
+    if price <= 0:
+        return JSONResponse({"ok": False, "error": "invalid price"}, status_code=400)
+    cur = STATE.db.execute(
+        "INSERT INTO scanner_rules (sym, op, price, action, triggered, created_ms) VALUES (?, ?, ?, ?, 0, ?)",
+        (s, o, float(price), a, int(time.time() * 1000)),
+    )
+    STATE.db.commit()
+    return {"ok": True, "id": cur.lastrowid, "rules": list_scanner_rules()}
+
+
+@app.delete("/api/scanner/rules/{rule_id}")
+async def api_delete_rule(rule_id: int):
+    STATE.db.execute("DELETE FROM scanner_rules WHERE id=?", (rule_id,))
+    STATE.db.commit()
+    return {"ok": True, "rules": list_scanner_rules()}
+
+
+@app.post("/api/scanner/slots")
+async def api_set_slots(active: int = Query(0), max_trades: int = Query(5)):
+    act = max(0, min(50, int(active)))
+    mx = max(1, min(50, int(max_trades)))
+    STATE.db.execute("INSERT OR REPLACE INTO scanner_meta (k, v) VALUES ('active_trades', ?)", (str(act),))
+    STATE.db.execute("INSERT OR REPLACE INTO scanner_meta (k, v) VALUES ('max_trades', ?)", (str(mx),))
+    STATE.db.commit()
+    SCANNER_CACHE["ts"] = 0.0
+    return {"ok": True, "active_trades": act, "max_trades": mx, "slots_full": act >= mx}
+
+
+# -------------------- EXNESS BTC/ETH ORDERFLOW + HEATMAP + RISK-FREE PYRAMIDING BOT --------------------
+def _ema_series(vals: List[float], period: int) -> List[float]:
+    if not vals:
+        return []
+    k = 2.0 / (period + 1.0)
+    out = [vals[0]]
+    for v in vals[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def _list_exness_positions() -> List[dict]:
+    rows = STATE.db.execute(
+        "SELECT id, sym, side, leg, base_lot, entry1, sl_cur, tp_final, risk_dist, entry2, entry3, stage_alerted, created_ms "
+        "FROM exness_positions ORDER BY id DESC"
+    ).fetchall()
+    return [
+        {
+            "id": r[0], "sym": r[1], "side": r[2], "leg": r[3], "base_lot": r[4],
+            "entry1": r[5], "sl_cur": r[6], "tp_final": r[7], "risk_dist": r[8],
+            "entry2": r[9], "entry3": r[10], "stage_alerted": r[11], "created_ms": r[12],
+        }
+        for r in rows
+    ]
+
+
+async def evaluate_exness_bot(risk_inr: float = 550.0, inr_rate: float = 104.0, force: bool = False) -> dict:
+    now_t = time.time()
+    if not force and STATE.exness_cache[1] and (now_t - STATE.exness_cache[0]) < 8.0:
+        return STATE.exness_cache[1]
+
+    now_ms = int(now_t * 1000)
+    signals = []
+    live_px_map: Dict[str, float] = {}
+    ctx_map: Dict[str, dict] = {}
+
+    async with aiohttp.ClientSession(headers={"User-Agent": "ExnessOrderflowBot/1.0"}) as session:
+        for sym in ("BTCUSDT", "ETHUSDT"):
+            k1h, k15m = await asyncio.gather(
+                fetch_json(session, f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1h&limit=200", timeout=5.0),
+                fetch_json(session, f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=15m&limit=40", timeout=5.0),
+            )
+            if not isinstance(k1h, list) or len(k1h) < 165 or not isinstance(k15m, list) or len(k15m) < 25:
+                continue
+
+            c1h = [float(x[4]) for x in k1h[:-1]]
+            ema48 = _ema_series(c1h, 48)[-1]
+            ema160 = _ema_series(c1h, 160)[-1]
+            cur_px = float(k15m[-1][4])
+            live_px_map[sym] = cur_px
+
+            c15 = [float(x[4]) for x in k15m]
+            ema20_15 = _ema_series(c15, 20)
+            slope_15 = (ema20_15[-1] - ema20_15[-4]) / max(ema20_15[-4], 1e-9)
+
+            # 15m ATR14
+            trs = []
+            for j in range(1, len(k15m)):
+                hi, lo, pc = float(k15m[j][2]), float(k15m[j][3]), float(k15m[j - 1][4])
+                trs.append(max(hi - lo, abs(hi - pc), abs(lo - pc)))
+            atr15 = sum(trs[-14:]) / max(1, len(trs[-14:]))
+
+            # Pillar 1: Trend Gate (1h Dual-EMA + 15m slope)
+            if cur_px < ema48 < ema160:
+                trend = "SHORT_ONLY"
+            elif cur_px > ema48 > ema160:
+                trend = "LONG_ONLY"
+            else:
+                trend = "CHOP_WAIT"
+
+            # Pillar 2: Live 8-Exchange Heatmap Walls + Wall Bias + Spread Gate
+            d = STATE.depth.get(sym) or {}
+            bids = d.get("bids") or []
+            asks = d.get("asks") or []
+            best_bid = bids[0][0] if bids else cur_px
+            best_ask = asks[0][0] if asks else cur_px
+            spread_usd = max(0.0, best_ask - best_bid)
+            spread_bps = (spread_usd / max(cur_px, 1e-9)) * 10000.0
+
+            # ETH strict low-spread & clean-liquidity check (avoid wide Exness ETH spreads during thin/whipsaw spikes)
+            last_15_range_pct = (float(k15m[-1][2]) - float(k15m[-1][3])) / max(cur_px, 1e-9) * 100.0
+            eth_spread_ok = True
+            spread_note = f"{spread_bps:.2f} bps (OK)"
+            if sym == "ETHUSDT":
+                eth_spread_ok = (spread_bps <= 2.2) and (last_15_range_pct <= 1.6) and (len(d.get("venues") or []) >= 4)
+                spread_note = f"{spread_bps:.2f} bps · 15m rng {last_15_range_pct:.2f}% ({'LOW SPREAD OK' if eth_spread_ok else 'BLOCKED: WIDE SPREAD'})"
+
+            near_bids = [(p, u) for p, u in bids if -0.022 <= (p - cur_px) / cur_px <= -0.001]
+            near_asks = [(p, u) for p, u in asks if 0.001 <= (p - cur_px) / cur_px <= 0.022]
+            bid_tot = sum(u for _, u in near_bids)
+            ask_tot = sum(u for _, u in near_asks)
+            wall_tot = max(1.0, bid_tot + ask_tot)
+            bid_pct = (bid_tot / wall_tot) * 100.0
+            ask_pct = 100.0 - bid_pct
+            wall_bias = "BULLISH" if bid_tot >= ask_tot else "BEARISH"
+
+            # Strongest buy wall below & sell wall above (bucketed)
+            top_buy_wall = max(near_bids, key=lambda x: x[1]) if near_bids else (cur_px * 0.985, 0.0)
+            top_sell_wall = max(near_asks, key=lambda x: x[1]) if near_asks else (cur_px * 1.015, 0.0)
+            med_b = sorted(u for _, u in near_bids)[len(near_bids) // 2] if near_bids else 1e12
+            med_a = sorted(u for _, u in near_asks)[len(near_asks) // 2] if near_asks else 1e12
+            strong_buy_wall = top_buy_wall[1] >= med_b * 1.8
+            strong_sell_wall = top_sell_wall[1] >= med_a * 1.8
+
+            # Pillar 3: Live 5-Exchange Footprint Orderflow (last 15m RAM ring buffer)
+            fp_cutoff = now_ms - 15 * 60_000
+            fp_agg: Dict[float, List[float]] = {}
+            for bt_m, srcs in STATE.ram_fp.get(sym, {}).items():
+                if bt_m < fp_cutoff:
+                    continue
+                chosen = srcs.get("live") or srcs.get("backfill") or {}
+                for pr, (bu, su, tr) in chosen.items():
+                    acc = fp_agg.get(pr)
+                    if acc is None:
+                        fp_agg[pr] = [bu, su]
+                    else:
+                        acc[0] += bu; acc[1] += su
+            fp_buy = sum(v[0] for v in fp_agg.values())
+            fp_sell = sum(v[1] for v in fp_agg.values())
+            fp_vol = max(1.0, fp_buy + fp_sell)
+            fp_delta_pct = ((fp_buy - fp_sell) / fp_vol) * 100.0
+            poc_px = max(fp_agg.items(), key=lambda kv: kv[1][0] + kv[1][1])[0] if fp_agg else cur_px
+            srows = sorted(fp_agg.items(), key=lambda x: -x[0])
+            min_u = fp_vol * 0.015
+            buy_imb = sell_imb = 0
+            for j in range(len(srows)):
+                bj, sj = srows[j][1][0], srows[j][1][1]
+                if j + 1 < len(srows) and bj >= min_u and bj >= srows[j + 1][1][1] * 2.5:
+                    buy_imb += 1
+                if j > 0 and sj >= min_u and sj >= srows[j - 1][1][0] * 2.5:
+                    sell_imb += 1
+
+            # Combine all 4 pillars
+            side = "SELL" if trend == "SHORT_ONLY" else ("BUY" if trend == "LONG_ONLY" else "WAIT")
+            p_trend = trend != "CHOP_WAIT"
+            p_slope = (slope_15 <= -0.0005) if side == "SELL" else ((slope_15 >= 0.0005) if side == "BUY" else False)
+            p_heat = (
+                (strong_sell_wall or wall_bias == "BEARISH") if side == "SELL"
+                else ((strong_buy_wall or wall_bias == "BULLISH") if side == "BUY" else False)
+            )
+            p_flow = (
+                (fp_delta_pct <= -4.0 or (sell_imb > buy_imb and cur_px <= poc_px)) if side == "SELL"
+                else ((fp_delta_pct >= 4.0 or (buy_imb > sell_imb and cur_px >= poc_px)) if side == "BUY" else False)
+            )
+            score = int(p_trend) + int(p_slope) + int(p_heat) + int(p_flow)
+            actionable = (side in ("BUY", "SELL")) and score >= 3 and (eth_spread_ok if sym == "ETHUSDT" else True)
+
+            # Pillar 4: Wall-Backed Room SL (clamped 1.2%–2.4% so noise doesn't clip you AND 0.01 lot stays safe!)
+            min_sl_dist = cur_px * 0.012
+            max_sl_dist = cur_px * 0.024
+            atr_sl = max(min_sl_dist, min(max_sl_dist, atr15 * 1.8))
+            if side == "SELL":
+                wall_sl = top_sell_wall[0] * 1.0025 if top_sell_wall[0] > cur_px else (cur_px + atr_sl)
+                sl_dist = max(min_sl_dist, min(max_sl_dist, max(atr_sl, wall_sl - cur_px)))
+                sl_px = cur_px + sl_dist
+                spread_buf = 75.0 if sym == "BTCUSDT" else 3.5
+                # Backtest-proven TRUE 0-Risk Pyramid (90d BTC +28.7R, PF 1.57, AvgW +4.15R vs AvgL -1.04R):
+                # At +1.5R -> move ALL SLs to +0.75R (+spread) & add L2 -> combined risk = +0.75R - 0.75R = 0 INR!
+                # At +2.5R -> move ALL SLs to +1.65R (+spread) & add L3 -> combined locked profit = +0.80R!
+                leg2_trig = cur_px - sl_dist * 1.5
+                leg2_sl1_be = cur_px - (sl_dist * 0.75 + spread_buf)
+                leg3_trig = cur_px - sl_dist * 2.5
+                leg3_sl1_lock = cur_px - (sl_dist * 1.65 + spread_buf)
+                leg3_sl2_be = leg3_sl1_lock
+                tp_px = cur_px - sl_dist * 3.5
+                def_wall = top_sell_wall
+                opp_wall = top_buy_wall
+            else:
+                wall_sl = top_buy_wall[0] * 0.9975 if top_buy_wall[0] < cur_px else (cur_px - atr_sl)
+                sl_dist = max(min_sl_dist, min(max_sl_dist, max(atr_sl, cur_px - wall_sl)))
+                sl_px = cur_px - sl_dist
+                spread_buf = 75.0 if sym == "BTCUSDT" else 3.5
+                leg2_trig = cur_px + sl_dist * 1.5
+                leg2_sl1_be = cur_px + (sl_dist * 0.75 + spread_buf)
+                leg3_trig = cur_px + sl_dist * 2.5
+                leg3_sl1_lock = cur_px + (sl_dist * 1.65 + spread_buf)
+                leg3_sl2_be = leg3_sl1_lock
+                tp_px = cur_px + sl_dist * 3.5
+                def_wall = top_buy_wall
+                opp_wall = top_sell_wall
+
+            # Exness lot sizing (BTC min 0.01 = 0.01 BTC, ETH min 0.10 = 0.10 ETH)
+            min_lot = 0.01 if sym == "BTCUSDT" else 0.10
+            lot_step = 0.01 if sym == "BTCUSDT" else 0.05
+            raw_lot = risk_inr / max(1e-6, sl_dist * inr_rate)
+            base_lot = max(min_lot, round(math.floor(raw_lot / lot_step) * lot_step, 2))
+            est_risk_inr = base_lot * sl_dist * inr_rate
+            est_tp_all3_inr = (3.5 + 2.3 + 1.3) * base_lot * sl_dist * inr_rate
+
+            ctx_map[sym] = {
+                "trend": trend, "wall_bias": wall_bias, "fp_delta_pct": fp_delta_pct,
+                "eth_spread_ok": eth_spread_ok, "p_heat": p_heat, "p_flow": p_flow,
+            }
+
+            signals.append({
+                "sym": sym, "coin": "BTC" if sym == "BTCUSDT" else "ETH",
+                "side": side, "actionable": actionable, "score": score,
+                "trend": trend, "entry": cur_px, "sl": sl_px, "tp": tp_px,
+                "sl_dist": sl_dist, "sl_pct": round(sl_dist / cur_px * 100.0, 2),
+                "base_lot": base_lot, "est_risk_inr": round(est_risk_inr, 0),
+                "est_tp_single_inr": round(est_risk_inr * 3.5, 0),
+                "est_tp_pyramid_inr": round(est_tp_all3_inr, 0),
+                "spread_bps": round(spread_bps, 2), "spread_ok": eth_spread_ok, "spread_note": spread_note,
+                "wall_bias": wall_bias, "bid_pct": round(bid_pct, 1), "ask_pct": round(ask_pct, 1),
+                "def_wall_px": def_wall[0], "def_wall_usd": round(def_wall[1], 0),
+                "opp_wall_px": opp_wall[0], "opp_wall_usd": round(opp_wall[1], 0),
+                "fp_delta_pct": round(fp_delta_pct, 1), "buy_imb": buy_imb, "sell_imb": sell_imb, "poc": poc_px,
+                "pillars": {"trend": p_trend, "slope15m": p_slope, "heatmap": p_heat, "orderflow": p_flow},
+                "pyramid": {
+                    "leg1": {"lot": base_lot, "entry": cur_px, "sl": sl_px, "net_risk_inr": round(est_risk_inr, 0)},
+                    "leg2": {"trigger_px": leg2_trig, "move_leg1_sl": leg2_sl1_be, "add_lot": base_lot, "sl2": leg2_sl1_be, "net_risk_inr": 0},
+                    "leg3": {"trigger_px": leg3_trig, "move_leg1_sl": leg3_sl1_lock, "move_leg2_sl": leg3_sl2_be, "add_lot": base_lot, "sl3": leg3_sl2_be, "locked_profit_inr": round(est_risk_inr * 0.9, 0)},
+                    "tp_final": tp_px,
+                },
+            })
+
+    # Evaluate active user-tracked Exness positions for real-time Risk-Free Pyramiding alerts
+    positions_out = []
+    for p in _list_exness_positions():
+        sym = p["sym"]
+        cur_px = live_px_map.get(sym, p["entry1"])
+        is_sell = p["side"] == "SELL"
+        rd = max(1e-6, p["risk_dist"])
+        sign = -1.0 if is_sell else 1.0
+        r_mult = ((cur_px - p["entry1"]) * sign) / rd
+        spread_buf = 75.0 if sym == "BTCUSDT" else 3.5
+
+        # Total live PnL across active legs
+        pnl_usd = (cur_px - p["entry1"]) * sign * p["base_lot"]
+        if p["leg"] >= 2 and p["entry2"] > 0:
+            pnl_usd += (cur_px - p["entry2"]) * sign * p["base_lot"]
+        if p["leg"] >= 3 and p["entry3"] > 0:
+            pnl_usd += (cur_px - p["entry3"]) * sign * p["base_lot"]
+        pnl_inr = pnl_usd * inr_rate
+
+        cctx = ctx_map.get(sym, {})
+        flow_ok = ((cctx.get("trend") == ("SHORT_ONLY" if is_sell else "LONG_ONLY"))
+                   and (cctx.get("eth_spread_ok", True) if sym == "ETHUSDT" else True))
+
+        be1 = p["entry1"] + ((rd * 0.75 + spread_buf) * sign)
+        trig2 = p["entry1"] + (rd * 1.5 * sign)
+        trig3 = p["entry1"] + (rd * 2.5 * sign)
+        lock1 = p["entry1"] + ((rd * 1.65 + spread_buf) * sign)
+        be2 = lock1
+
+        pyramid_ready_leg = 0
+        if p["leg"] == 1:
+            if r_mult >= 1.5:
+                pyramid_ready_leg = 2
+                if flow_ok:
+                    next_action = f"RISK-FREE PYRAMID READY: Move Leg 1 SL -> {be1:.1f}, then ADD Leg 2 ({p['base_lot']} lot) with SL {be1:.1f}!"
+                else:
+                    next_action = f"MOVE LEG 1 SL -> {be1:.1f} (+0.75R) now! Skip Leg 2 add (orderflow/spread weak)."
+            elif r_mult >= 0.8:
+                next_action = f"HOLD HANDS-OFF ({r_mult:+.2f}R) — Leg 2 risk-free add unlocks at {trig2:.1f}."
+            else:
+                next_action = f"HOLD HANDS-OFF ({r_mult:+.2f}R) — DO NOT close early; let SL ({p['sl_cur']:.1f}) do its job."
+        elif p["leg"] == 2:
+            if r_mult >= 2.5:
+                pyramid_ready_leg = 3
+                if flow_ok:
+                    next_action = f"FREE RUNNER ADD READY: Move ALL SLs -> {lock1:.1f}, ADD Leg 3 ({p['base_lot']} lot)!"
+                else:
+                    next_action = f"LOCK PROFIT: Move ALL SLs -> {lock1:.1f} (skip Leg 3, flow fading)."
+            else:
+                next_action = f"LEG 2 ACTIVE ({r_mult:+.2f}R, RISK-FREE) — Leg 3 unlocks at {trig3:.1f}."
+        else:
+            next_action = f"ALL 3 LEGS ACTIVE ({r_mult:+.2f}R, PROFIT LOCKED) — Trail toward TP {p['tp_final']:.1f}!"
+
+        positions_out.append({
+            **p, "cur_px": cur_px, "r_mult": round(r_mult, 2), "pnl_inr": round(pnl_inr, 0),
+            "total_lot": round(p["base_lot"] * p["leg"], 2),
+            "trig2": trig2, "trig3": trig3, "be1": be1, "lock1": lock1, "be2": be2,
+            "pyramid_ready_leg": pyramid_ready_leg, "next_action": next_action,
+        })
+
+    out = {
+        "ok": True, "ts": now_ms, "risk_inr": risk_inr, "inr_rate": inr_rate,
+        "signals": signals, "positions": positions_out,
+    }
+    STATE.exness_cache = (now_t, out)
+    return out
+
+
+@app.get("/api/exness-bot")
+async def api_exness_bot(risk_inr: float = Query(550.0), inr_rate: float = Query(104.0), force: int = Query(0)):
+    return await evaluate_exness_bot(
+        risk_inr=max(100.0, min(50000.0, risk_inr)),
+        inr_rate=max(50.0, min(200.0, inr_rate)),
+        force=bool(force),
+    )
+
+
+@app.post("/api/exness-bot/enter")
+async def api_exness_enter(
+    sym: str = Query(...), side: str = Query(...), entry: float = Query(...),
+    sl: float = Query(...), tp: float = Query(...), lot: float = Query(0.01),
+):
+    s = sym.upper()
+    sd = side.upper()
+    if s not in ("BTCUSDT", "ETHUSDT") or sd not in ("BUY", "SELL") or entry <= 0 or sl <= 0:
+        return JSONResponse({"ok": False, "error": "invalid params"}, status_code=400)
+    rd = abs(entry - sl)
+    if rd <= 0:
+        return JSONResponse({"ok": False, "error": "sl equals entry"}, status_code=400)
+    cur = STATE.db.execute(
+        "INSERT INTO exness_positions (sym, side, leg, base_lot, entry1, sl_cur, tp_final, risk_dist, entry2, entry3, stage_alerted, created_ms) "
+        "VALUES (?, ?, 1, ?, ?, ?, ?, ?, 0, 0, 0, ?)",
+        (s, sd, float(lot), float(entry), float(sl), float(tp), float(rd), int(time.time() * 1000)),
+    )
+    STATE.db.commit()
+    STATE.exness_cache = (0.0, {})
+    return {"ok": True, "id": cur.lastrowid}
+
+
+@app.post("/api/exness-bot/advance/{pos_id}")
+async def api_exness_advance(pos_id: int, fill_px: float = Query(0.0), new_sl: float = Query(0.0)):
+    row = STATE.db.execute("SELECT leg, entry2, entry3, sl_cur FROM exness_positions WHERE id=?", (pos_id,)).fetchone()
+    if not row:
+        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+    leg, e2, e3, sl_c = row
+    n_leg = min(3, leg + 1)
+    if n_leg == 2:
+        e2 = fill_px if fill_px > 0 else e2
+    elif n_leg == 3:
+        e3 = fill_px if fill_px > 0 else e3
+    if new_sl > 0:
+        sl_c = new_sl
+    STATE.db.execute(
+        "UPDATE exness_positions SET leg=?, entry2=?, entry3=?, sl_cur=?, stage_alerted=? WHERE id=?",
+        (n_leg, e2, e3, sl_c, n_leg, pos_id),
+    )
+    STATE.db.commit()
+    STATE.exness_cache = (0.0, {})
+    return {"ok": True, "leg": n_leg}
+
+
+@app.delete("/api/exness-bot/positions/{pos_id}")
+async def api_exness_delete(pos_id: int):
+    STATE.db.execute("DELETE FROM exness_positions WHERE id=?", (pos_id,))
+    STATE.db.commit()
+    STATE.exness_cache = (0.0, {})
+    return {"ok": True}
+
+
+@app.websocket("/ws/scanner")
+async def ws_scanner(websocket: WebSocket):
+    await websocket.accept()
+    STATE.scanner_clients.add(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        STATE.scanner_clients.discard(websocket)
+
+
+@app.websocket("/ws/live")
+async def ws_live(websocket: WebSocket, sym: str = Query("ETHUSDT")):
+    await websocket.accept()
+    if sym not in SYMBOLS:
+        sym = "ETHUSDT"
+    STATE.clients[sym].add(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        STATE.clients[sym].discard(websocket)
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        app,
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8765")),
+        log_level="warning",
+    )

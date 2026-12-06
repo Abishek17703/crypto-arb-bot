@@ -1,0 +1,2967 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ORDERFLOW PRO · REAL TICKS &amp; REAL BOOK</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100vw; height: 100vh; height: 100dvh; overflow: hidden;
+    background: #000000; color: #ffffff; overscroll-behavior: none;
+    font-family: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
+  }
+  canvas { display: block; width: 100vw; height: 100dvh; cursor: crosshair; touch-action: none; }
+
+  #hud {
+    position: fixed; top: max(8px, env(safe-area-inset-top)); left: 8px; right: 8px; z-index: 10;
+    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+    width: fit-content; max-width: calc(100vw - 16px);
+    background: rgba(5, 5, 8, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px; padding: 4px 6px;
+    backdrop-filter: blur(8px);
+  }
+  .seg {
+    display: flex; background: #0d0d10;
+    border-radius: 6px; padding: 2px; gap: 2px;
+    overflow-x: auto; scrollbar-width: none; max-width: 100%;
+  }
+  .seg::-webkit-scrollbar { display: none; }
+  button {
+    background: transparent; border: none; color: #737373;
+    font-family: inherit; font-size: 13px; font-weight: 700;
+    padding: 6px 10px; border-radius: 5px; cursor: pointer;
+    transition: all 0.12s ease; flex-shrink: 0;
+  }
+  button:hover { color: #e5e5e5; background: #1a1a1f; }
+  button.active { color: #ffffff; background: #26262e; }
+  #modeSeg button.active[data-mode="footprint"] { background: #064e3b; color: #34d399; }
+  #modeSeg button.active[data-mode="heatmap"]   { background: #451a03; color: #fbbf24; }
+  #modeSeg button.active[data-mode="combo"]     { background: #3b0764; color: #e879f9; }
+  #modeSeg button.active[data-mode="scanner"]   { background: #1e3a8a; color: #60a5fa; }
+  #modeSeg button.active[data-mode="exness"]    { background: #713f12; color: #fde047; }
+  #btnExnessTab.ready { color: #fde047; background: rgba(234,179,8,0.18); }
+  #exnessView { display: none; position: fixed; inset: 48px 0 0 0; overflow-y: auto; background: #05080f; padding: 14px 16px 40px; z-index: 40; font-family: ui-monospace, monospace; }
+  #exnessView.open { display: block; }
+  .ex-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .ex-card { background: #0a0f1c; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; }
+  .ex-card.go { border-color: #eab308; box-shadow: 0 0 20px rgba(234,179,8,0.16); }
+  .ex-dots { display: flex; gap: 10px; margin: 10px 0; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+  .ex-dot { display: inline-flex; align-items: center; gap: 5px; color: #64748b; }
+  .ex-dot i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #ef4444; }
+  .ex-dot.on { color: #e2e8f0; }
+  .ex-dot.on i { background: #10b981; box-shadow: 0 0 6px #10b981; }
+  .ex-nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
+  .ex-box { background: #111827; border-radius: 6px; padding: 8px 6px; text-align: center; }
+  .ex-box small { display: block; font-size: 10px; color: #64748b; margin-bottom: 2px; }
+  .ex-box b { font-size: 14px; color: #f8fafc; }
+  .ex-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0 12px; }
+  .ex-step { background: #070b14; border: 1px solid #1e293b; border-radius: 6px; padding: 7px; text-align: center; font-size: 11px; color: #cbd5e1; }
+  .ex-step b { display: block; font-size: 12px; margin-bottom: 2px; }
+  .ex-act { padding: 7px 10px; border-radius: 6px; font-weight: 800; font-size: 12px; margin-top: 8px; text-align: center; }
+  .ex-act.hold { background: #111827; color: #94a3b8; }
+  .ex-act.fire { background: #713f12; color: #fef08a; border: 1px solid #eab308; }
+  #wallSeg button.active[data-wall="both"]      { background: #1e293b; color: #e2e8f0; }
+  #wallSeg button.active[data-wall="buy"]       { background: #064e3b; color: #34d399; }
+  #wallSeg button.active[data-wall="sell"]      { background: #7f1d1d; color: #fb7185; }
+  #btnScannerTab.hot { color: #fbbf24; box-shadow: inset 0 0 0 1px rgba(251,191,36,0.55); }
+  #btnScannerTab.confirmed { background: #14532d; color: #4ade80; box-shadow: inset 0 0 0 1px #4ade80; }
+  #scannerView {
+    display: none; position: fixed; inset: 0; top: 58px; overflow-y: auto;
+    background: #09090d; color: #e5e5e5; padding: 16px 20px 32px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    z-index: 5;
+  }
+  #scannerView.open { display: block; }
+  .sc-wrap { max-width: 1260px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .sc-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    background: #12121a; border: 1px solid #242432; border-radius: 8px; padding: 12px 16px;
+  }
+  .sc-pill { font-size: 13px; font-weight: 800; padding: 5px 11px; border-radius: 5px; letter-spacing: 0.4px; }
+  .sc-pill.long  { background: #064e3b; color: #34d399; }
+  .sc-pill.short { background: #4c0519; color: #fb7185; }
+  .sc-pill.chop  { background: #27272a; color: #a1a1aa; }
+  .sc-pill.info  { background: #172554; color: #93c5fd; }
+  .sc-ctrl { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 13px; color: #a3a3a3; }
+  .sc-ctrl input {
+    width: 68px; background: #09090d; border: 1px solid #303042; color: #fff;
+    border-radius: 5px; padding: 5px 8px; font: inherit; font-weight: 700;
+  }
+  .sc-btn {
+    background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+    border-radius: 5px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 700;
+  }
+  .sc-btn:hover { background: #334155; }
+  .sc-btn.on { background: #064e3b; color: #34d399; border-color: #10b981; }
+  .sc-card {
+    background: #111118; border: 1px solid #222230; border-radius: 8px; padding: 14px 16px;
+  }
+  .sc-card.alert-live { border-color: #22c55e; box-shadow: 0 0 0 1px rgba(34,197,94,0.3); }
+  .sc-card.alert-dev  { border-color: #f59e0b; }
+  .sc-hdr { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .sc-title { font-size: 16px; font-weight: 800; color: #f4f4f5; }
+  .sc-sub { font-size: 13px; color: #9ca3af; }
+  .sc-tbl { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .sc-tbl th {
+    text-align: left; font-size: 12px; color: #71717a; text-transform: uppercase;
+    padding: 8px 10px; border-bottom: 1px solid #232332;
+  }
+  .sc-tbl td { padding: 9px 10px; border-bottom: 1px solid #191924; white-space: nowrap; }
+  .sc-tbl tr:hover td { background: rgba(255,255,255,0.03); }
+  .sc-long { color: #34d399; font-weight: 800; }
+  .sc-short { color: #fb7185; font-weight: 800; }
+  .sc-muted { color: #71717a; font-size: 14px; padding: 10px 2px; }
+  #zoomSeg button { padding: 6px 11px; font-size: 14px; color: #a3a3a3; }
+  #btnBackfill {
+    background: rgba(56,189,248,0.14); color: #38bdf8;
+    border: 1px solid rgba(56,189,248,0.32); padding: 5px 10px;
+  }
+  #btnBackfill:hover { background: rgba(56,189,248,0.24); color: #e0f2fe; }
+  #btnBackfill.busy { opacity: 0.65; cursor: wait; }
+  #btnWhales.active { background: rgba(168,85,247,0.22); color: #c084fc; }
+
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; box-shadow: 0 0 8px #10b981; margin-left: 2px; flex-shrink: 0; }
+  .dot.err { background: #f43f5e; box-shadow: 0 0 8px #f43f5e; }
+  #px { font-size: 16px; font-weight: 800; color: #fff; padding: 0 6px; flex-shrink: 0; }
+  #exchPill {
+    font-size: 12px; font-weight: 700; color: #34d399;
+    background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.3);
+    border-radius: 4px; padding: 3px 8px; flex-shrink: 0;
+  }
+  #exchPill.direct { color: #fbbf24; background: rgba(251,191,36,0.12); border-color: rgba(251,191,36,0.32); }
+  .tp-wrap {
+    display: flex; align-items: center; gap: 5px;
+    background: #0d0d10; border-radius: 6px; padding: 3px 7px; flex-shrink: 0;
+  }
+  .tp-wrap label { font-size: 12px; font-weight: 800; color: #34d399; }
+  .tp-wrap label.sl-lbl { color: #fb7185; margin-left: 4px; }
+  .tp-wrap input {
+    width: 78px; background: #18181b; border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 4px; color: #ffffff; font-family: inherit;
+    font-size: 13px; font-weight: 700; padding: 4px 6px; outline: none;
+    user-select: text; -webkit-user-select: text;
+  }
+  .tp-wrap input:focus { border-color: #38bdf8; }
+  #rrPill {
+    font-size: 12px; font-weight: 800; padding: 4px 8px; border-radius: 4px;
+    background: rgba(255,255,255,0.08); color: #a3a3a3; flex-shrink: 0;
+  }
+
+  @media (max-width: 720px) {
+    #hud { width: calc(100vw - 12px); left: 6px; right: 6px; top: max(6px, env(safe-area-inset-top)); gap: 4px; padding: 4px; }
+    button { font-size: 12px; padding: 6px 8px; min-height: 30px; }
+    #zoomSeg button { padding: 6px 10px; font-size: 13px; }
+    #px { font-size: 14px; margin-left: auto; }
+    .tp-wrap input { width: 64px; font-size: 12px; padding: 4px; }
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="seg" id="modeSeg">
+    <button data-mode="footprint" class="active">FOOTPRINT</button>
+    <button data-mode="heatmap">HEATMAP</button>
+    <button data-mode="combo">COMBO</button>
+    <button data-mode="scanner" id="btnScannerTab">SCANNER</button>
+    <button data-mode="exness" id="btnExnessTab">EXNESS</button>
+  </div>
+  <div class="seg" id="wallSeg" title="Buy/Sell Wall Filter">
+    <button data-wall="both" class="active">ALL</button>
+    <button data-wall="buy">BUY</button>
+    <button data-wall="sell">SELL</button>
+  </div>
+  <div class="seg" id="coinSeg">
+    <button data-sym="ETHUSDT" class="active">ETH</button>
+    <button data-sym="BTCUSDT">BTC</button>
+    <button data-sym="BNBUSDT">BNB</button>
+    <button data-sym="UNIUSDT">UNI</button>
+    <button data-sym="AAVEUSDT">AAVE</button>
+  </div>
+  <div class="seg" id="tfSeg">
+    <button data-tf="1m">1m</button>
+    <button data-tf="5m">5m</button>
+    <button data-tf="15m" class="active">15m</button>
+    <button data-tf="1h">1h</button>
+    <button data-tf="4h">4h</button>
+    <button data-tf="8h">8h</button>
+    <button data-tf="12h">12h</button>
+    <button data-tf="1d">1D</button>
+  </div>
+  <div class="seg" id="zoomSeg">
+    <button id="btnZoomOut" title="Zoom Out">&minus;</button>
+    <button id="btnZoomIn" title="Zoom In">+</button>
+    <button id="btnReset" title="Reset View">&#8634;</button>
+  </div>
+  <button id="btnBackfill" title="Fetch real historical Binance exchange aggTrades for older visible candles">+TICKS</button>
+  <button id="btnWhales" class="active" title="Toggle Real Big Trade Bubbles">WHALES</button>
+  <div class="tp-wrap">
+    <label for="tpIn">TP</label>
+    <input id="tpIn" type="number" step="any" value="" placeholder="Target">
+    <label for="slIn" class="sl-lbl">SL</label>
+    <input id="slIn" type="number" step="any" value="" placeholder="Stop">
+  </div>
+  <span id="rrPill">R:R --</span>
+  <span class="dot" id="dot"></span>
+  <span id="px">--</span>
+  <span id="exchPill" title="Real-time data feed status">CONNECTING...</span>
+</div>
+<canvas id="c"></canvas>
+<div id="scannerView"></div>
+<div id="exnessView"></div>
+
+<script>
+const API_BASE = (location.protocol === "http:" || location.protocol === "https:") ? "" : "http://127.0.0.1:8765";
+
+const SYM_MAP = {
+  ETHUSDT:  { coin: "ETH",  whaleUsd: 150000, imbMinUsd: 25000, cb: "ETH-USD",  hl: "ETH" },
+  BTCUSDT:  { coin: "BTC",  whaleUsd: 250000, imbMinUsd: 40000, cb: "BTC-USD",  hl: "BTC" },
+  BNBUSDT:  { coin: "BNB",  whaleUsd: 50000,  imbMinUsd: 10000, cb: null,       hl: "BNB" },
+  UNIUSDT:  { coin: "UNI",  whaleUsd: 30000,  imbMinUsd: 5000,  cb: "UNI-USD",  hl: "UNI" },
+  AAVEUSDT: { coin: "AAVE", whaleUsd: 30000,  imbMinUsd: 5000,  cb: "AAVE-USD", hl: "AAVE" }
+};
+
+const ROW_STEP = {
+  ETHUSDT:  { "1m": 0.5, "5m": 1, "15m": 2, "1h": 4, "4h": 8, "8h": 12, "12h": 18, "1d": 25 },
+  BTCUSDT:  { "1m": 10, "5m": 25, "15m": 50, "1h": 100, "4h": 250, "8h": 400, "12h": 600, "1d": 900 },
+  BNBUSDT:  { "1m": 0.25, "5m": 0.5, "15m": 1, "1h": 2, "4h": 4, "8h": 6, "12h": 10, "1d": 15 },
+  UNIUSDT:  { "1m": 0.002, "5m": 0.005, "15m": 0.01, "1h": 0.02, "4h": 0.05, "8h": 0.08, "12h": 0.12, "1d": 0.2 },
+  AAVEUSDT: { "1m": 0.05, "5m": 0.1, "15m": 0.25, "1h": 0.5, "4h": 1, "8h": 2, "12h": 3, "1d": 5 }
+};
+
+const TF_MS = {
+  "1m": 60000, "5m": 300000, "15m": 900000, "1h": 3600000,
+  "4h": 14400000, "8h": 28800000, "12h": 43200000, "1d": 86400000
+};
+
+const S = {
+  reqGen: 0,
+  loading: true,
+  backendOnline: false,
+  mode: "footprint",
+  sym: "ETHUSDT",
+  tf: "15m",
+  showWhales: true,
+  bars: [],
+  snapTs: 0,
+  // Real server-recorded + backfilled footprint clusters: barT -> { source, coverage, map: Map(priceRow -> { b, s, n }) }
+  serverClusters: new Map(),
+  // Live ticks since last server fetch: barT -> Map(priceRow -> { b, s, n })
+  liveClusters: new Map(),
+  bigTrades: [], // [{ t, p, usd, s, v }]
+  // Real recorded order book heatmap columns: barT -> [[price, bidUsd, askUsd], ...]
+  heatmapCols: new Map(),
+  heatmapRecMins: 0,
+  heatmapBookStep: 2,
+  // Current consolidated live L2 depth
+  depth: { bids: [], asks: [], mid: 0, venues: [] },
+  wsVenues: [],
+  sockets: [],
+  backfillBusy: false,
+  backfillCursorMs: 0,
+  zoomX: 1.0, zoomY: 1.0, panX: 0, panY: 0, lastPriceSpan: 100,
+  smoothMinP: null, smoothMaxP: null, baseCenter: null, baseSpan: null, dataVer: 0, heatTexKey: "",
+  wallFilter: "both",
+  mouseX: -1, mouseY: -1,
+  dragMode: null, dragStartX: 0, dragStartY: 0, panStartX: 0, panStartY: 0, zoomYStart: 1.0,
+  targetsByCoin: {}
+};
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+let rafPending = false;
+let throttleTimer = null;
+function scheduleRender() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => { rafPending = false; render(); });
+}
+function scheduleRenderThrottled(ms = 250) {
+  if (throttleTimer) return;
+  throttleTimer = setTimeout(() => { throttleTimer = null; scheduleRender(); }, ms);
+}
+
+function fmtP(p, sym = S.sym) {
+  if (!isFinite(p)) return "--";
+  if (sym === "UNIUSDT") return p.toFixed(3);
+  if (sym === "AAVEUSDT" || sym === "BNBUSDT") return p.toFixed(2);
+  if (sym === "BTCUSDT") return p.toFixed(1);
+  return p.toFixed(2);
+}
+function fmtK(v) {
+  if (!isFinite(v)) return "0";
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(1) + "B";
+  if (a >= 1e6) return (v / 1e6).toFixed(1) + "M";
+  if (a >= 1e3) return (v / 1e3).toFixed(0) + "K";
+  return v.toFixed(0);
+}
+function rowOf(p) {
+  const st = ROW_STEP[S.sym][S.tf] || 1;
+  return Number((Math.floor(p / st) * st).toFixed(6));
+}
+
+async function jget(url, opts = {}, timeoutMs = 5000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { ...opts, signal: ctrl.signal });
+    if (!r.ok) throw new Error(r.status);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function updateBadge() {
+  const pill = document.getElementById("exchPill");
+  const bk = S.depth.venues.length;
+  const ws = S.wsVenues.length;
+  if (S.backendOnline) {
+    pill.className = "";
+    const fastTag = S.depth.ws_fast ? " · 100ms WS" : "";
+    pill.textContent = `REC · ${bk} BOOKS${fastTag} · ${ws} WS · ${S.heatmapRecMins}m BK`;
+    pill.title = `Local Recorder Active\nBooks (${bk}): ${S.depth.venues.join(", ")}\nLive Trade WS (${ws}): ${S.wsVenues.join(", ")}\nRecorded Real Heatmap History: ${S.heatmapRecMins} min`;
+  } else {
+    pill.className = "direct";
+    pill.textContent = `DIRECT · ${bk} BOOKS · ${ws} WS`;
+    pill.title = "Standalone mode (start server.py for persistent multi-exchange tick & heatmap recording)";
+  }
+}
+
+const VIEW_CACHE = new Map();
+function saveViewCache(sym, tf) {
+  if (!S.bars.length) return;
+  VIEW_CACHE.set(`${sym}|${tf}`, {
+    bars: S.bars, serverClusters: S.serverClusters, heatmapCols: S.heatmapCols,
+    depth: S.depth, heatmapRecMins: S.heatmapRecMins, heatmapBookStep: S.heatmapBookStep,
+    bigTrades: S.bigTrades, snapTs: S.snapTs,
+  });
+}
+
+function applyBundlePayload(bd, sym, tf, bars, nowMs, resetPan) {
+  const st = bd.status || {}, fp = bd.footprints || {}, hm = bd.heatmap || {};
+  S.backendOnline = true;
+  S.wsVenues = st.ws_venues || [];
+  S.heatmapRecMins = hm.recorded_mins || 0;
+  S.heatmapBookStep = hm.book_step || 2;
+  if (hm.live_depth && hm.live_depth.mid) S.depth = hm.live_depth;
+  const nextFp = new Map();
+  for (const [btStr, info] of Object.entries(fp.bars || {})) {
+    const m = new Map();
+    for (const [p, b, s, n] of info.rows) m.set(Number(p), { b, s, n });
+    nextFp.set(Number(btStr), { source: info.source, coverage: info.coverage, map: m });
+  }
+  const nextHm = new Map();
+  for (const [btStr, rows] of Object.entries(hm.cols || {})) nextHm.set(Number(btStr), rows);
+  if (bars) {
+    S.bars = bars;
+    S.snapTs = nowMs;
+  }
+  S.loading = false;
+  S.serverClusters = nextFp;
+  S.liveClusters.clear();
+  S.bigTrades = fp.big_trades || [];
+  if (nextHm.size > 0 || S.heatmapCols.size === 0 || resetPan) S.heatmapCols = nextHm;
+  if (resetPan) {
+    S.zoomX = 1.0; S.zoomY = 1.0; S.panX = 0; S.panY = 0;
+    S.smoothMinP = null; S.smoothMaxP = null;
+    S.heatScale = null; S.comboScale = null;
+  }
+  S.dataVer++;
+  if (S.bars.length) document.getElementById("px").textContent = fmtP(S.bars[S.bars.length - 1].c);
+  document.getElementById("dot").className = "dot";
+  saveViewCache(sym, tf);
+  updateBadge();
+  scheduleRender();
+}
+
+// 1. ULTRA-FAST KLINES + SINGLE-TRIP /api/bundle ATOMIC SWAP
+async function fetchKlines(gen, isSwitch = false) {
+  const sym = S.sym, tf = S.tf;
+  try {
+    const bnP = await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 5000);
+    if (gen !== S.reqGen || !Array.isArray(bnP) || !bnP.length) return;
+    const nowMs = Date.now();
+    const bars = bnP.map(x => {
+      const t = +x[0], o = +x[1], h = +x[2], l = +x[3], c = +x[4], v = +x[7], bv = +x[10];
+      const del = 2 * bv - v;
+      return { t, o, h, l, c, v, bv, baseV: v, baseBv: bv, del, dp: v > 0 ? (del / v) * 100 : 0 };
+    });
+
+    const fromMs = bars[0].t, toMs = Date.now() + TF_MS[tf], step = ROW_STEP[sym][tf] || 1;
+    try {
+      const bd = await jget(`${API_BASE}/api/bundle?sym=${sym}&tf=${tf}&from_ms=${fromMs}&to_ms=${toMs}&step=${step}`, {}, 6000);
+      if (gen !== S.reqGen) return;
+      applyBundlePayload(bd, sym, tf, bars, nowMs, isSwitch && !VIEW_CACHE.has(`${sym}|${tf}`));
+    } catch (_) {
+      if (gen !== S.reqGen) return;
+      S.bars = bars; S.snapTs = nowMs; S.loading = false;
+      if (isSwitch) { S.smoothMinP = null; S.smoothMaxP = null; }
+      S.dataVer++;
+      scheduleRender();
+      await syncRealOrderflow(gen, isSwitch);
+    }
+
+    // Non-blocking Binance Spot exact enrichment
+    jget(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 4500).then(bnS => {
+      if (gen !== S.reqGen || !Array.isArray(bnS) || !S.bars.length) return;
+      const spMap = new Map();
+      bnS.forEach(x => spMap.set(+x[0], { v: +x[7], bv: +x[10] }));
+      for (const b of S.bars) {
+        const liveAddV = Math.max(0, b.v - b.baseV);
+        const liveAddBv = Math.max(0, b.bv - b.baseBv);
+        const sp = spMap.get(b.t);
+        if (sp) {
+          b.baseV += sp.v;
+          b.baseBv += sp.bv;
+          b.v = b.baseV + liveAddV;
+          b.bv = b.baseBv + liveAddBv;
+          b.del = 2 * b.bv - b.v;
+          b.dp = b.v > 0 ? (b.del / b.v) * 100 : 0;
+        }
+      }
+      scheduleRender();
+    }).catch(() => {});
+
+    if (isSwitch && S.backendOnline) {
+      const spanBars = tf === "1m" ? 25 : (tf === "5m" ? 12 : (tf === "15m" ? 6 : 3));
+      const targetStart = bars[Math.max(0, bars.length - spanBars)].t;
+      S.backfillCursorMs = targetStart;
+      triggerBackfill(gen, targetStart, Date.now(), 25);
+    }
+  } catch (_) {
+    if (gen === S.reqGen) {
+      S.loading = false;
+      document.getElementById("dot").className = "dot err";
+      scheduleRender();
+    }
+  }
+}
+
+// 2. ULTRA-FAST SINGLE-TRIP /api/bundle SYNC (<5ms FROM RAM)
+let syncInFlight = false;
+async function syncRealOrderflow(gen, autoBackfill) {
+  if (!S.bars.length || syncInFlight) return;
+  syncInFlight = true;
+  const sym = S.sym, tf = S.tf;
+  const fromMs = S.bars[0].t;
+  const toMs = Date.now() + TF_MS[tf];
+  const step = ROW_STEP[sym][tf] || 1;
+
+  try {
+    const bd = await jget(`${API_BASE}/api/bundle?sym=${sym}&tf=${tf}&from_ms=${fromMs}&to_ms=${toMs}&step=${step}`, {}, 8000);
+    if (gen !== S.reqGen) return;
+    applyBundlePayload(bd, sym, tf, null, Date.now(), false);
+    if (autoBackfill) {
+      const spanBars = tf === "1m" ? 25 : (tf === "5m" ? 12 : (tf === "15m" ? 6 : 3));
+      const targetStart = S.bars[Math.max(0, S.bars.length - spanBars)].t;
+      S.backfillCursorMs = targetStart;
+      triggerBackfill(gen, targetStart, Date.now(), 25);
+    }
+  } catch (_) {
+    if (gen !== S.reqGen) return;
+    if (!S.heatmapCols.size && !S.depth.bids.length) {
+      S.backendOnline = false;
+      updateBadge();
+      if (autoBackfill) backfillDirectBrowser(gen);
+      fetchDirectDepth(gen);
+    }
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+async function triggerBackfill(gen, startMs, endMs, maxPages = 30) {
+  if (S.backfillBusy) return;
+  S.backfillBusy = true;
+  const btn = document.getElementById("btnBackfill");
+  btn.classList.add("busy");
+  btn.textContent = "LOADING...";
+  try {
+    if (S.backendOnline) {
+      await jget(`${API_BASE}/api/backfill?sym=${S.sym}&start_ms=${startMs}&end_ms=${endMs}&max_pages=${maxPages}`, { method: "POST" }, 25000);
+      if (gen === S.reqGen) await syncRealOrderflow(gen, false);
+    } else {
+      await backfillDirectBrowser(gen);
+    }
+  } catch (_) {
+  } finally {
+    S.backfillBusy = false;
+    btn.classList.remove("busy");
+    btn.textContent = "+TICKS";
+  }
+}
+
+// Standalone direct browser backfill (used only if server.py is not running)
+async function backfillDirectBrowser(gen) {
+  if (!S.bars.length) return;
+  const sym = S.sym, stepMs = TF_MS[S.tf];
+  const startMs = S.bars[Math.max(0, S.bars.length - 4)].t;
+  let cursor = startMs, lastId = null, pages = 0;
+  const endMs = Date.now();
+  while (pages < 12 && cursor < endMs && gen === S.reqGen) {
+    const url = lastId
+      ? `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&fromId=${lastId + 1}&limit=1000`
+      : `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${sym}&startTime=${cursor}&limit=1000`;
+    try {
+      const data = await jget(url, {}, 5000);
+      if (!Array.isArray(data) || !data.length) break;
+      pages++;
+      for (const tr of data) {
+        const t = +tr.T, p = +tr.p, usd = p * +tr.q, isSell = !!tr.m;
+        const bt = Math.floor(t / stepMs) * stepMs;
+        if (!S.serverClusters.has(bt)) S.serverClusters.set(bt, { source: "backfill", coverage: 1, map: new Map() });
+        const mp = S.serverClusters.get(bt).map;
+        const rp = rowOf(p);
+        const cur = mp.get(rp) || { b: 0, s: 0, n: 0 };
+        if (isSell) cur.s += usd; else cur.b += usd;
+        cur.n++;
+        mp.set(rp, cur);
+      }
+      lastId = +data[data.length - 1].a;
+      cursor = +data[data.length - 1].T;
+      if (data.length < 1000) break;
+    } catch (_) { break; }
+  }
+  scheduleRender();
+}
+
+async function fetchDirectDepth(gen) {
+  try {
+    const d = await jget(`https://fapi.binance.com/fapi/v1/depth?symbol=${S.sym}&limit=1000`, {}, 4000);
+    if (gen !== S.reqGen || !d.bids || !d.asks) return;
+    const bids = d.bids.map(([p, q]) => [+p, +p * +q]);
+    const asks = d.asks.map(([p, q]) => [+p, +p * +q]);
+    const mid = 0.5 * (bids[0][0] + asks[0][0]);
+    S.depth = { bids, asks, mid, venues: ["BN-P"] };
+    // Record into browser heatmap history column for current bar
+    if (S.bars.length) {
+      const bt = S.bars[S.bars.length - 1].t;
+      const st = ROW_STEP[S.sym][S.tf] || 1;
+      const m = new Map();
+      for (const [p, u] of bids) { const r = Math.floor(p / st) * st; const c = m.get(r) || [0, 0]; c[0] += u; m.set(r, c); }
+      for (const [p, u] of asks) { const r = Math.floor(p / st) * st; const c = m.get(r) || [0, 0]; c[1] += u; m.set(r, c); }
+      S.heatmapCols.set(bt, Array.from(m.entries()).map(([p, [b, a]]) => [p, b, a]));
+      S.heatmapRecMins = Math.max(S.heatmapRecMins, S.heatmapCols.size);
+    }
+    updateBadge();
+    scheduleRender();
+  } catch (_) {}
+}
+
+// 3. LIVE WEBSOCKET STREAM (Server unified multi-exchange WS, or direct Binance WS fallback)
+function ingestLiveTick(gen, p, usd, isSell, tsMs, venue, isBig) {
+  if (gen !== S.reqGen || !isFinite(p) || !isFinite(usd) || usd <= 0) return;
+  const stepMs = TF_MS[S.tf];
+  const openT = Math.floor(tsMs / stepMs) * stepMs;
+  const rp = rowOf(p);
+
+  if (!S.liveClusters.has(openT)) S.liveClusters.set(openT, new Map());
+  const mp = S.liveClusters.get(openT);
+  const cur = mp.get(rp) || { b: 0, s: 0, n: 0 };
+  if (isSell) cur.s += usd; else cur.b += usd;
+  cur.n++;
+  mp.set(rp, cur);
+
+  if (isBig) {
+    S.bigTrades.push({ t: tsMs, p, usd, s: isSell ? 1 : 0, v: venue });
+    if (S.bigTrades.length > 200) S.bigTrades.shift();
+  }
+
+  if (S.bars.length) {
+    const last = S.bars[S.bars.length - 1];
+    if (openT > last.t) {
+      if (venue === "BN-P") {
+        S.bars.push({
+          t: openT, o: p, h: p, l: p, c: p,
+          v: usd, bv: isSell ? 0 : usd, baseV: 0, baseBv: 0,
+          del: isSell ? -usd : usd, dp: isSell ? -100 : 100
+        });
+        if (S.bars.length > 220) S.bars.shift();
+      }
+    } else if (last.t === openT && tsMs >= S.snapTs) {
+      if (venue === "BN-P") {
+        last.c = p;
+        if (p > last.h) last.h = p;
+        if (p < last.l) last.l = p;
+        last.v += usd;
+        if (!isSell) last.bv += usd;
+        last.del = 2 * last.bv - last.v;
+        last.dp = last.v > 0 ? (last.del / last.v) * 100 : 0;
+        document.getElementById("px").textContent = fmtP(p);
+      }
+    }
+  }
+  scheduleRenderThrottled(250);
+}
+
+function connectLiveWS(gen) {
+  S.sockets.forEach(ws => { try { ws.close(); } catch (_) {} });
+  S.sockets = [];
+
+  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+  const wsHost = API_BASE ? "127.0.0.1:8765" : location.host;
+  const localUrl = `${wsProto}//${wsHost}/ws/live?sym=${S.sym}`;
+
+  let openedLocal = false;
+  try {
+    const ws = new WebSocket(localUrl);
+    ws.onopen = () => {
+      if (gen !== S.reqGen) { ws.close(); return; }
+      openedLocal = true;
+      S.backendOnline = true;
+      updateBadge();
+    };
+    ws.onmessage = ev => {
+      if (gen !== S.reqGen) return;
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === "trade") {
+          ingestLiveTick(gen, m.p, m.usd, !!m.s, m.t, m.v, !!m.big);
+        } else if (m.type === "depth" && m.depth && m.depth.mid) {
+          S.depth = m.depth;
+          if (S.mode === "heatmap") S.heatTexKey = "";
+          if (!S.wsFastShown) { S.wsFastShown = true; updateBadge(); }
+          scheduleRenderThrottled(120);
+        }
+      } catch (_) {}
+    };
+    ws.onerror = () => {
+      if (!openedLocal && gen === S.reqGen) connectDirectBinanceWS(gen);
+    };
+    S.sockets.push(ws);
+  } catch (_) {
+    connectDirectBinanceWS(gen);
+  }
+}
+
+function connectDirectBinanceWS(gen) {
+  const low = S.sym.toLowerCase();
+  const whale = SYM_MAP[S.sym].whaleUsd;
+  try {
+    const ws = new WebSocket(`wss://fstream.binance.com/market/ws/${low}@aggTrade`);
+    ws.onopen = () => { if (gen === S.reqGen) { S.wsVenues = ["BN-P"]; updateBadge(); } };
+    ws.onmessage = ev => {
+      if (gen !== S.reqGen) return;
+      try {
+        const m = JSON.parse(ev.data);
+        const p = +m.p, usd = p * +m.q;
+        ingestLiveTick(gen, p, usd, !!m.m, +m.T, "BN-P", usd >= whale);
+      } catch (_) {}
+    };
+    S.sockets.push(ws);
+  } catch (_) {}
+}
+
+// 4. MERGE REAL FOOTPRINT CLUSTERS FOR A BAR (STRICTLY REAL DATA ONLY — ZERO FAKE BELL CURVES!)
+function getRealBarClusters(b) {
+  const srv = S.serverClusters.get(b.t);
+  const liv = S.liveClusters.get(b.t);
+  if (!srv && !liv) return null;
+
+  const merged = new Map();
+  let source = srv ? srv.source : "live";
+  if (srv) {
+    for (const [p, v] of srv.map.entries()) merged.set(p, { b: v.b, s: v.s, n: v.n });
+  }
+  if (liv) {
+    if (source === "backfill") source = "hybrid";
+    for (const [p, v] of liv.entries()) {
+      const cur = merged.get(p) || { b: 0, s: 0, n: 0 };
+      cur.b += v.b; cur.s += v.s; cur.n += v.n;
+      merged.set(p, cur);
+    }
+  }
+  // Keep every footprint row strictly aligned inside the candle's [low, high] range (cleans legacy spot/futures offset too)
+  const loRow = rowOf(b.l), hiRow = rowOf(b.h);
+  const clamped = new Map();
+  for (const [p, v] of merged.entries()) {
+    if (v.b + v.s <= 0) continue;
+    const cp = Math.max(loRow, Math.min(hiRow, rowOf(p)));
+    const cur = clamped.get(cp) || { b: 0, s: 0, n: 0 };
+    cur.b += v.b; cur.s += v.s; cur.n += v.n;
+    clamped.set(cp, cur);
+  }
+  const rows = [];
+  for (const [p, v] of clamped.entries()) {
+    rows.push({ p, b: v.b, s: v.s, n: v.n });
+  }
+  if (!rows.length) return null;
+  rows.sort((a, b2) => b2.p - a.p); // high price -> low price
+  return { source, coverage: srv ? srv.coverage : 1, rows };
+}
+
+// Compute institutional POC, 70% Value Area, and True Diagonal Imbalances (Ask[i] vs Bid[i+1] >= 3x)
+function analyzeFootprintRows(rows) {
+  let maxTot = 0, pocIdx = 0, sumTot = 0, maxSide = 1;
+  for (let i = 0; i < rows.length; i++) {
+    const t = rows[i].b + rows[i].s;
+    sumTot += t;
+    if (t > maxTot) { maxTot = t; pocIdx = i; }
+    if (rows[i].b > maxSide) maxSide = rows[i].b;
+    if (rows[i].s > maxSide) maxSide = rows[i].s;
+  }
+  // 70% Value Area expanding out from POC
+  const inVA = new Set([pocIdx]);
+  let vaVol = rows[pocIdx].b + rows[pocIdx].s;
+  let lo = pocIdx, hi = pocIdx;
+  const targetVA = sumTot * 0.70;
+  while (vaVol < targetVA && (lo > 0 || hi < rows.length - 1)) {
+    const upV = lo > 0 ? (rows[lo - 1].b + rows[lo - 1].s) : -1;
+    const dnV = hi < rows.length - 1 ? (rows[hi + 1].b + rows[hi + 1].s) : -1;
+    if (upV >= dnV && lo > 0) { lo--; inVA.add(lo); vaVol += upV; }
+    else if (hi < rows.length - 1) { hi++; inVA.add(hi); vaVol += dnV; }
+    else break;
+  }
+  // True Diagonal Imbalances (min USD threshold prevents noise on tiny dust prints)
+  const minUsd = SYM_MAP[S.sym].imbMinUsd;
+  const imbBuy = new Set();
+  const imbSell = new Set();
+  for (let i = 0; i < rows.length; i++) {
+    // Buying imbalance: aggressive buys at row i vs aggressive sells one row lower (i+1)
+    if (i + 1 < rows.length) {
+      const askV = rows[i].b, diagBidV = rows[i + 1].s;
+      if (askV >= minUsd && askV >= diagBidV * 3.0) imbBuy.add(i);
+    }
+    // Selling imbalance: aggressive sells at row i vs aggressive buys one row higher (i-1)
+    if (i - 1 >= 0) {
+      const bidV = rows[i].s, diagAskV = rows[i - 1].b;
+      if (bidV >= minUsd && bidV >= diagAskV * 3.0) imbSell.add(i);
+    }
+  }
+  return { pocIdx, maxSide, inVA, imbBuy, imbSell };
+}
+
+// 5. HONEST TP / SL OVERLAY (Exact Risk/Reward & Distance %)
+function drawTargetOverlay(W, H, padL, padT, chartW, chartH, yP, curP) {
+  const pill = document.getElementById("rrPill");
+  const cfg = S.targetsByCoin[S.sym] || {};
+  const tp = parseFloat(cfg.tp);
+  const sl = parseFloat(cfg.sl);
+  if (!isFinite(tp) || !isFinite(curP) || curP <= 0) {
+    pill.textContent = "R:R --";
+    pill.style.color = "#a3a3a3";
+    return;
+  }
+  const tpPct = ((tp - curP) / curP) * 100;
+  let pillTxt = `TP ${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(2)}%`;
+  if (isFinite(sl) && sl > 0 && Math.abs(curP - sl) > 1e-9) {
+    const rr = Math.abs(tp - curP) / Math.abs(curP - sl);
+    pillTxt = `R:R ${rr.toFixed(2)} · ${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(1)}%`;
+    pill.style.color = rr >= 2 ? "#34d399" : (rr >= 1 ? "#fbbf24" : "#fb7185");
+  } else {
+    pill.style.color = "#38bdf8";
+  }
+  pill.textContent = pillTxt;
+
+  const yTp = yP(tp);
+  if (yTp >= padT && yTp <= padT + chartH) {
+    ctx.save();
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, yTp); ctx.lineTo(padL + chartW, yTp); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#064e3b";
+    ctx.fillRect(padL + 6, yTp - 10, 128, 18);
+    ctx.fillStyle = "#34d399";
+    ctx.font = "bold 10px monospace";
+    ctx.fillText(`TP ${fmtP(tp)} (${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(1)}%)`, padL + 10, yTp + 3);
+    ctx.restore();
+  }
+  if (isFinite(sl) && sl > 0) {
+    const ySl = yP(sl);
+    if (ySl >= padT && ySl <= padT + chartH) {
+      const slPct = ((sl - curP) / curP) * 100;
+      ctx.save();
+      ctx.strokeStyle = "#fb7185";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(padL, ySl); ctx.lineTo(padL + chartW, ySl); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#4c0519";
+      ctx.fillRect(padL + 6, ySl - 10, 128, 18);
+      ctx.fillStyle = "#fb7185";
+      ctx.font = "bold 10px monospace";
+      ctx.fillText(`SL ${fmtP(sl)} (${slPct >= 0 ? "+" : ""}${slPct.toFixed(1)}%)`, padL + 10, ySl + 3);
+      ctx.restore();
+    }
+  }
+}
+
+function getHudBottom() {
+  const hud = document.getElementById("hud");
+  return hud ? Math.ceil(hud.getBoundingClientRect().bottom + 8) : 56;
+}
+function calcPriceBounds(slice, marginFrac) {
+  // Lock vertical scale once per coin/TF load (zero auto-zoom or vertical auto-scroll on new candles!)
+  if (S.smoothMinP === null || S.baseSpan === null || S.baseCenter === null) {
+    let lo = Infinity, hi = -Infinity;
+    slice.forEach(b => { if (b.l < lo) lo = b.l; if (b.h > hi) hi = b.h; });
+    if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 100; }
+    const rawSpan = Math.max(hi - lo, hi * 0.0022, 1e-6);
+    S.baseCenter = 0.5 * (lo + hi);
+    S.baseSpan = rawSpan * (1 + 2 * marginFrac);
+  }
+  const center = S.baseCenter + S.panY;
+  const span = S.baseSpan / S.zoomY;
+  S.smoothMinP = center - span / 2;
+  S.smoothMaxP = center + span / 2;
+  S.lastPriceSpan = span;
+  return { minP: S.smoothMinP, maxP: S.smoothMaxP };
+}
+function fmtCountdown() {
+  const stepMs = TF_MS[S.tf];
+  const rem = Math.max(0, Math.floor((stepMs - (Date.now() % stepMs)) / 1000));
+  const h = Math.floor(rem / 3600), m = Math.floor((rem % 3600) / 60), s = rem % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+function drawPriceTagWithTimer(x, y, w, p) {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(x, y - 18, w, 36);
+  ctx.fillStyle = "#000000";
+  ctx.font = "bold 14px monospace";
+  ctx.fillText(fmtP(p), x + 5, y - 2);
+  ctx.font = "bold 12px monospace";
+  ctx.fillStyle = "#404040";
+  ctx.fillText(fmtCountdown(), x + 5, y + 13);
+}
+function fmtAxisTime(ts) {
+  const d = new Date(ts);
+  if (S.tf === "1d") return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+// Custom 5-Tier Heatmap Scale: Black -> Light Blue -> Dark Blue -> Yellow -> Red
+function heatRGBA(ratio) {
+  const r = Math.max(0, Math.min(1, ratio));
+  if (r < 0.08) return [0, 0, 0, 0];
+  const stops = [
+    [0.08,  10,  28,  48,  85],
+    [0.26,  96, 195, 255, 215],
+    [0.52,  24,  68, 195, 240],
+    [0.76, 252, 214,  28, 252],
+    [1.00, 232,  28,  28, 255],
+  ];
+  let i = 0;
+  while (i < stops.length - 2 && r > stops[i + 1][0]) i++;
+  const a = stops[i], b = stops[i + 1];
+  const t = Math.max(0, Math.min(1, (r - a[0]) / Math.max(1e-6, b[0] - a[0])));
+  return [
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+    Math.round(a[3] + (b[3] - a[3]) * t),
+    Math.round(a[4] + (b[4] - a[4]) * t),
+  ];
+}
+function heatColorThermal(ratio, alphaScale = 1.0) {
+  const [R, G, B, A] = heatRGBA(ratio);
+  if (A <= 0) return "rgba(0,0,0,0)";
+  return `rgba(${R},${G},${B},${Math.min(1, (A / 255) * alphaScale).toFixed(2)})`;
+}
+function heatRampRGBA(ratio, stops) {
+  const r = Math.max(0, Math.min(1, ratio));
+  if (r <= 0.02) return [0, 0, 0, 0];
+  let i = 0;
+  while (i < stops.length - 2 && r > stops[i + 1][0]) i++;
+  const a = stops[i], b = stops[i + 1];
+  const t = Math.max(0, Math.min(1, (r - a[0]) / Math.max(1e-6, b[0] - a[0])));
+  return [
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+    Math.round(a[3] + (b[3] - a[3]) * t),
+    Math.round(a[4] + (b[4] - a[4]) * t),
+  ];
+}
+const BID_STOPS = [
+  [0.02,  4,  28,  20,  60],
+  [0.30,  6,  95,  70, 175],
+  [0.65, 16, 185, 129, 232],
+  [1.00, 74, 245, 160, 255],
+];
+const ASK_STOPS = [
+  [0.02,  36,  10,  14,  60],
+  [0.30, 130,  24,  28, 175],
+  [0.65, 220,  48,  38, 232],
+  [1.00, 255, 115,  55, 255],
+];
+function heatBidRGBA(ratio) { return heatRampRGBA(ratio, BID_STOPS); }
+function heatAskRGBA(ratio) { return heatRampRGBA(ratio, ASK_STOPS); }
+function heatSideCSS(ratio, isBid, alphaScale = 1.0) {
+  const [R, G, B, A] = isBid ? heatBidRGBA(ratio) : heatAskRGBA(ratio);
+  if (A <= 0) return "rgba(0,0,0,0)";
+  return `rgba(${R},${G},${B},${Math.min(1, (A / 255) * alphaScale).toFixed(2)})`;
+}
+function heatColorSide(ratio) { return heatColorThermal(ratio, 1.0); }
+const heatOff = document.createElement("canvas");
+const heatOffCtx = heatOff.getContext("2d");
+
+// 6. MAIN RENDERER
+function render() {
+  const dpr = window.devicePixelRatio || 1;
+  const W = window.innerWidth, H = window.innerHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, W, H);
+
+  if (!S.bars.length) {
+    ctx.fillStyle = "#525252";
+    ctx.font = "bold 13px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(S.loading ? `LOADING REAL ${S.sym} ${S.tf} FEED...` : "RECONNECTING FEED...", W / 2, H / 2);
+    ctx.textAlign = "left";
+    return;
+  }
+  if (S.mode === "footprint") drawFootprint(W, H, false);
+  else if (S.mode === "combo") drawSimpleCombo(W, H);
+  else drawHeatmap(W, H);
+}
+
+// 6B. ULTRA-CLEAN SIMPLE COMBO VIEW (Clean Candles + Top 2 Buy/Sell Walls + Absorption BUY/SELL + ENTRY/SL/TP)
+function drawSimpleCombo(W, H) {
+  const bars = S.bars;
+  const isMob = W <= 720;
+  const axisW = isMob ? 74 : 92;
+  const padT = getHudBottom(), padR = axisW, padB = 68, padL = 6;
+  const chartW = Math.max(140, W - padL - padR);
+  const chartH = Math.max(120, H - padT - padB);
+  const axisX = padL + chartW;
+
+  // Clean pitch-black chart backdrop
+  ctx.fillStyle = "#060911";
+  ctx.fillRect(padL, padT, chartW, chartH);
+  ctx.fillStyle = "#090d17";
+  ctx.fillRect(axisX, padT, axisW, chartH);
+
+  // Visible slice (~14 wide candles at zoom 1.0, right edge anchored stably when zooming!)
+  const visibleCount = Math.max(6, Math.min(bars.length + 12, Math.round((isMob ? 9 : 14) / S.zoomX)));
+  const defaultFuture = Math.max(2, Math.min(10, Math.round(visibleCount * 0.16)));
+  const maxOff = Math.max(0, bars.length - 4);
+  const minOff = -Math.floor(visibleCount * 0.25);
+  const off = Math.max(minOff, Math.min(maxOff, Math.round(S.panX)));
+  const futureSlots = Math.min(Math.floor(visibleCount * 0.35), Math.max(0, defaultFuture - Math.min(0, off)));
+  const endIdx = Math.max(4, Math.min(bars.length, bars.length - Math.max(0, off)));
+  const histSlots = Math.max(4, visibleCount - futureSlots);
+  const startIdx = Math.max(0, endIdx - histSlots);
+  const slice = bars.slice(startIdx, endIdx);
+  if (!slice.length) return;
+
+  const colW = chartW / visibleCount;
+  const { minP, maxP } = calcPriceBounds(slice, 0.16);
+  const spanP = Math.max(1e-9, maxP - minP);
+  const yP = p => padT + (1 - (p - minP) / spanP) * chartH;
+  const curP = bars[bars.length - 1].c;
+
+  // Helper: clean rounded pill
+  const drawPill = (x, y, txt, bg, border, fg = "#ffffff", alignRight = false) => {
+    ctx.font = "bold 12px ui-monospace, monospace";
+    const tw = ctx.measureText(txt).width;
+    const pw = tw + 16, ph = 22;
+    const rx = alignRight ? (x - pw) : x;
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(rx, y, pw, ph, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "left";
+    ctx.fillText(txt, rx + 8, y + 15);
+    return { x: rx, y, w: pw, h: ph };
+  };
+
+  // Subtle horizontal grid + right price labels
+  ctx.strokeStyle = "rgba(255,255,255,0.06)";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "bold 12px monospace";
+  for (let g = 0; g <= 6; g++) {
+    const p = minP + (spanP * g) / 6;
+    const y = yP(p);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(axisX, y); ctx.stroke();
+    ctx.fillText(fmtP(p), axisX + 8, y + 4);
+  }
+
+  // 1. Find ONLY the Top 1-2 Strongest Live Buy Walls (below price) & Sell Walls (above price)
+  // Strictly anchored to locked S.baseSpan around curP so vertical scrolling/zooming NEVER changes walls!
+  const wf = S.wallFilter || "both";
+  const rawStep = Math.max(S.heatmapBookStep || 1, 1e-6);
+  const lockedRefSpan = Math.max(S.baseSpan || spanP, curP * 0.004, rawStep * 10);
+  const zoneStep = Math.max(rawStep, Math.ceil((lockedRefSpan / 18) / rawStep) * rawStep);
+  const tfBandPct = S.tf === "1m" ? 0.008 : ((S.tf === "5m" || S.tf === "15m") ? 0.015 : 0.04);
+  const wallBand = Math.max(lockedRefSpan * 1.4, curP * tfBandPct);
+  const bandLo = curP - wallBand, bandHi = curP + wallBand;
+  const bidBuckets = new Map(), askBuckets = new Map();
+  let totBid = 0, totAsk = 0;
+  for (const [p, u] of S.depth.bids) {
+    if (p < bandLo || p > bandHi) continue;
+    totBid += u;
+    if (p <= curP * 1.0008) {
+      const k = Math.floor(p / zoneStep) * zoneStep;
+      bidBuckets.set(k, (bidBuckets.get(k) || 0) + u);
+    }
+  }
+  for (const [p, u] of S.depth.asks) {
+    if (p < bandLo || p > bandHi) continue;
+    totAsk += u;
+    if (p >= curP * 0.9992) {
+      const k = Math.floor(p / zoneStep) * zoneStep;
+      askBuckets.set(k, (askBuckets.get(k) || 0) + u);
+    }
+  }
+  const pickTopWalls = (map, maxN) => {
+    const arr = [...map.entries()].map(([p, u]) => ({ p, u })).sort((a, b) => b.u - a.u);
+    const chosen = [];
+    for (const w of arr) {
+      if (chosen.some(c => Math.abs(c.p - w.p) < zoneStep * 2.1)) continue;
+      chosen.push(w);
+      if (chosen.length >= maxN) break;
+    }
+    return chosen;
+  };
+  const topBids = wf === "sell" ? [] : pickTopWalls(bidBuckets, 2);
+  const topAsks = wf === "buy" ? [] : pickTopWalls(askBuckets, 2);
+  const mainBid = topBids[0] || null;
+  const mainAsk = topAsks[0] || null;
+
+  // Draw ONLY those clean major horizontal walls (rest stays pure black!)
+  ctx.save();
+  ctx.beginPath(); ctx.rect(padL, padT, chartW, chartH); ctx.clip();
+  topAsks.forEach((w, idx) => {
+    const yTop = yP(w.p + zoneStep), yBot = yP(w.p);
+    const zh = Math.max(18, yBot - yTop);
+    const yMid = 0.5 * (yTop + yBot);
+    const rTop = yMid - zh / 2;
+    ctx.fillStyle = idx === 0 ? "rgba(220, 38, 38, 0.30)" : "rgba(220, 38, 38, 0.16)";
+    ctx.fillRect(padL, rTop, chartW, zh);
+    ctx.strokeStyle = idx === 0 ? "rgba(248, 113, 113, 0.85)" : "rgba(248, 113, 113, 0.45)";
+    ctx.lineWidth = idx === 0 ? 1.8 : 1;
+    ctx.beginPath(); ctx.moveTo(padL, rTop); ctx.lineTo(axisX, rTop); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, rTop + zh); ctx.lineTo(axisX, rTop + zh); ctx.stroke();
+    const lbl = idx === 0 ? `SELL WALL · $${fmtK(w.u)}` : `SELL · $${fmtK(w.u)}`;
+    drawPill(axisX - 8, rTop + Math.max(2, (zh - 22) / 2), lbl, "rgba(127,29,29,0.92)", "#f87171", "#ffffff", true);
+  });
+  topBids.forEach((w, idx) => {
+    const yTop = yP(w.p + zoneStep), yBot = yP(w.p);
+    const zh = Math.max(18, yBot - yTop);
+    const yMid = 0.5 * (yTop + yBot);
+    const rTop = yMid - zh / 2;
+    ctx.fillStyle = idx === 0 ? "rgba(16, 185, 129, 0.30)" : "rgba(16, 185, 129, 0.16)";
+    ctx.fillRect(padL, rTop, chartW, zh);
+    ctx.strokeStyle = idx === 0 ? "rgba(52, 211, 153, 0.85)" : "rgba(52, 211, 153, 0.45)";
+    ctx.lineWidth = idx === 0 ? 1.8 : 1;
+    ctx.beginPath(); ctx.moveTo(padL, rTop); ctx.lineTo(axisX, rTop); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, rTop + zh); ctx.lineTo(axisX, rTop + zh); ctx.stroke();
+    const lbl = idx === 0 ? `BUY WALL · $${fmtK(w.u)}` : `BUY · $${fmtK(w.u)}`;
+    drawPill(axisX - 8, rTop + Math.max(2, (zh - 22) / 2), lbl, "rgba(6,78,59,0.92)", "#34d399", "#ecfdf5", true);
+  });
+
+  // 1B. Compute Non-Repainting EMA20 / EMA100 Trend + 30-Bar Rolling VWAP across full bars
+  const nAll = bars.length;
+  const e20All = new Float64Array(nAll), e100All = new Float64Array(nAll), vwapAll = new Float64Array(nAll);
+  if (nAll > 0) {
+    e20All[0] = bars[0].c; e100All[0] = bars[0].c;
+    const k20 = 2 / 21, k100 = 2 / 101;
+    for (let i = 1; i < nAll; i++) {
+      e20All[i] = bars[i].c * k20 + e20All[i - 1] * (1 - k20);
+      e100All[i] = bars[i].c * k100 + e100All[i - 1] * (1 - k100);
+    }
+    for (let i = 0; i < nAll; i++) {
+      const j0 = Math.max(0, i - 30);
+      let pv = 0, vv = 0;
+      for (let j = j0; j <= i; j++) {
+        const tpj = (bars[j].h + bars[j].l + bars[j].c) / 3;
+        const vj = Math.max(1e-6, bars[j].v || 1);
+        pv += tpj * vj; vv += vj;
+      }
+      vwapAll[i] = pv / Math.max(1e-6, vv);
+    }
+  }
+
+  // Draw crisp purple VWAP curve across visible slice
+  if (slice.length >= 2) {
+    ctx.strokeStyle = "#c084fc";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    for (let i = 0; i < slice.length; i++) {
+      const vx = padL + (i + 0.5) * colW;
+      const vy = yP(vwapAll[startIdx + i]);
+      if (i === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+    }
+    ctx.stroke();
+    const lastVwap = vwapAll[startIdx + slice.length - 1];
+    const lvY = yP(lastVwap);
+    if (lvY >= padT + 14 && lvY <= padT + chartH - 14) {
+      drawPill(Math.min(axisX - 64, padL + (slice.length - 0.15) * colW + 4), lvY - 11, "VWAP", "rgba(59,7,100,0.92)", "#c084fc", "#f3e8ff");
+    }
+  }
+
+  // 2. Real Orderflow Footprint Candles + Merged Whale Bubbles + Verified Non-Repainting VWAP Signals
+  const stepMs = TF_MS[S.tf];
+  const signals = [];
+  const footMeta = [];
+  let lastSigGlobal = -10;
+  let runCvd = 0;
+
+  slice.forEach((b, idx) => {
+    const cx = padL + (idx + 0.5) * colW;
+    const up = b.c >= b.o;
+    const yO = yP(b.o), yC = yP(b.c), yH = yP(b.h), yL = yP(b.l);
+    const fp = getRealBarClusters(b);
+    let barDel = b.del || 0, barVol = b.v || 0;
+    if (fp && fp.rows.length) {
+      let sb = 0, ss = 0;
+      for (const r of fp.rows) { sb += r.b; ss += r.s; }
+      barDel = sb - ss;
+      barVol = sb + ss;
+    }
+    runCvd += barDel;
+    footMeta.push({ cx, t: b.t, del: barDel, cvd: runCvd });
+
+    // Render MINIMAL, ALWAYS-READABLE Bid x Ask Footprint (auto-merges dense rows into ~5-7 clean bands!)
+    if (fp && fp.rows.length && colW >= 42) {
+      const bodyW = Math.max(4, Math.min(7, colW * 0.07));
+      const sideW = Math.max(14, (colW - bodyW - 10) / 2);
+      // Merge nearby rows into clean >=15px visual bands so numbers NEVER vanish or overlap!
+      const merged = [];
+      for (const r of fp.rows) {
+        const ry = yP(r.p);
+        const last = merged.length ? merged[merged.length - 1] : null;
+        if (last && Math.abs(ry - last.y) < 15) {
+          const tot = last.b + last.s + r.b + r.s;
+          last.y = tot > 0 ? (last.y * (last.b + last.s) + ry * (r.b + r.s)) / tot : last.y;
+          last.b += r.b; last.s += r.s;
+        } else {
+          merged.push({ y: ry, b: r.b, s: r.s });
+        }
+      }
+      const cellH = 14;
+      const imbMin = SYM_MAP[S.sym].imbMinUsd;
+      const maxSide = Math.max(1, ...merged.map(r => Math.max(r.b, r.s)));
+      let pocIdx = 0, maxTot = -1;
+      merged.forEach((r, ri) => { if (r.b + r.s > maxTot) { maxTot = r.b + r.s; pocIdx = ri; } });
+
+      // Subtle clean dark pill behind candle volume rows
+      const topY = Math.min(yH, merged[0].y - 8);
+      const botY = Math.max(yL, merged[merged.length - 1].y + 8);
+      ctx.fillStyle = "rgba(4, 7, 14, 0.72)";
+      ctx.beginPath();
+      ctx.roundRect(cx - bodyW / 2 - sideW - 3, topY, sideW * 2 + bodyW + 6, Math.max(18, botY - topY), 3);
+      ctx.fill();
+
+      merged.forEach((r, ri) => {
+        const cy = r.y;
+        if (cy < padT - 12 || cy > padT + chartH + 12) return;
+        const nextRow = ri + 1 < merged.length ? merged[ri + 1] : null;
+        const prevRow = ri > 0 ? merged[ri - 1] : null;
+        const isBuyImb = nextRow && r.b >= imbMin && r.b >= nextRow.s * 3.0;
+        const isSellImb = prevRow && r.s >= imbMin && r.s >= prevRow.b * 3.0;
+        const isPoc = ri === pocIdx;
+
+        const leftLen = Math.max(2, (r.s / maxSide) * sideW);
+        ctx.fillStyle = isSellImb ? "rgba(244,63,94,0.52)" : `rgba(244,63,94,${(0.10 + 0.22 * (r.s / maxSide)).toFixed(2)})`;
+        ctx.fillRect(cx - bodyW / 2 - 2 - leftLen, cy - cellH / 2, leftLen, cellH - 2);
+
+        const rightLen = Math.max(2, (r.b / maxSide) * sideW);
+        ctx.fillStyle = isBuyImb ? "rgba(16,185,129,0.52)" : `rgba(16,185,129,${(0.10 + 0.22 * (r.b / maxSide)).toFixed(2)})`;
+        ctx.fillRect(cx + bodyW / 2 + 2, cy - cellH / 2, rightLen, cellH - 2);
+
+        if (isPoc) {
+          ctx.strokeStyle = r.b >= r.s ? "#34d399" : "#fb7185";
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(cx - bodyW / 2 - 2 - sideW, cy - cellH / 2, sideW * 2 + bodyW + 4, cellH - 2);
+        }
+        // Always show minimal crisp numbers (bright on POC/Imb, subtle on minor rows!)
+        ctx.font = (isSellImb || isBuyImb || isPoc) ? "bold 11px monospace" : "11px monospace";
+        ctx.textAlign = "right";
+        ctx.fillStyle = isSellImb ? "#ffe4e6" : (isPoc ? "#fda4af" : "rgba(253,164,175,0.68)");
+        ctx.fillText(fmtK(r.s), cx - bodyW / 2 - 4, cy + 3);
+        ctx.textAlign = "left";
+        ctx.fillStyle = isBuyImb ? "#d1fae5" : (isPoc ? "#6ee7b7" : "rgba(110,231,183,0.68)");
+        ctx.fillText(fmtK(r.b), cx + bodyW / 2 + 4, cy + 3);
+      });
+
+      // Center candle spine
+      ctx.strokeStyle = up ? "#34d399" : "#fb7185";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(cx, yH); ctx.lineTo(cx, yL); ctx.stroke();
+      ctx.fillStyle = up ? "#10b981" : "#f43f5e";
+      ctx.fillRect(cx - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(3, Math.abs(yC - yO)));
+    } else {
+      const bodyW = Math.max(5, Math.min(26, colW * 0.60));
+      ctx.strokeStyle = up ? "#34d399" : "#fb7185";
+      ctx.lineWidth = Math.max(1.5, Math.min(2.6, colW * 0.10));
+      ctx.beginPath(); ctx.moveTo(cx, yH); ctx.lineTo(cx, yL); ctx.stroke();
+      ctx.fillStyle = up ? "#10b981" : "#f43f5e";
+      ctx.beginPath();
+      ctx.roundRect(cx - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(3, Math.abs(yC - yO)), 2);
+      ctx.fill();
+    }
+
+    // Merged non-overlapping Whale Bubbles on this bar
+    if (S.showWhales && S.bigTrades.length) {
+      const bEnd = b.t + stepMs;
+      const barWhales = [];
+      for (const wt of S.bigTrades) {
+        if (wt.t >= b.t && wt.t < bEnd) {
+          const wy = yP(wt.p);
+          if (wy >= padT && wy <= padT + chartH) barWhales.push({ wy, usd: wt.usd, s: wt.s });
+        }
+      }
+      if (barWhales.length) {
+        barWhales.sort((a, z) => a.wy - z.wy);
+        const clusters = [];
+        for (const w of barWhales) {
+          const last = clusters.length ? clusters[clusters.length - 1] : null;
+          if (last && Math.abs(w.wy - last.wy) <= 28) {
+            const tot = last.tot + w.usd;
+            last.wy = (last.wy * last.tot + w.wy * w.usd) / tot;
+            last.tot = tot;
+            if (w.s) last.sell += w.usd; else last.buy += w.usd;
+          } else {
+            clusters.push({ wy: w.wy, tot: w.usd, buy: w.s ? 0 : w.usd, sell: w.s ? w.usd : 0 });
+          }
+        }
+        clusters.sort((a, z) => z.tot - a.tot);
+        const placed = [];
+        const baseW = SYM_MAP[S.sym].whaleUsd;
+        for (const cl of clusters) {
+          const rad = Math.max(8, Math.min(17, 5 + Math.sqrt(cl.tot / baseW) * 3.6));
+          if (placed.some(p => Math.abs(p.wy - cl.wy) < (p.rad + rad + 4))) continue;
+          placed.push({ ...cl, rad });
+          if (placed.length >= 2) break;
+        }
+        for (const cl of placed) {
+          const isSell = cl.sell > cl.buy;
+          ctx.beginPath(); ctx.arc(cx, cl.wy, cl.rad, 0, Math.PI * 2);
+          ctx.fillStyle = isSell ? "rgba(244,63,94,0.34)" : "rgba(16,185,129,0.34)";
+          ctx.fill();
+          ctx.strokeStyle = isSell ? "#fb7185" : "#34d399";
+          ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = "#ffffff"; ctx.font = "bold 11px monospace"; ctx.textAlign = "center";
+          ctx.fillText(fmtK(cl.tot), cx, cl.wy + 4);
+          ctx.textAlign = "left";
+        }
+      }
+    }
+
+    // Verified Non-Repainting Trend (EMA20/100) + VWAP Pullback + 12% Delta Flip Signal (1:1.2 R:R)
+    const gIdx = startIdx + idx;
+    const dp = barVol > 0 ? (barDel / barVol) * 100 : 0;
+    const vwapP = vwapAll[gIdx];
+    const trendUp = e20All[gIdx] > e100All[gIdx];
+    const trendDn = e20All[gIdx] < e100All[gIdx];
+    if (gIdx >= 20 && gIdx - lastSigGlobal >= 5) {
+      const vwapBuy = trendUp && b.l <= vwapP && b.c > vwapP && up && dp >= 12;
+      const vwapSell = trendDn && b.h >= vwapP && b.c < vwapP && !up && dp <= -12;
+      if (vwapBuy && wf !== "sell") {
+        lastSigGlobal = gIdx;
+        signals.push({ idx, side: "BUY", cx, b, yH, yL, vwapP });
+      } else if (vwapSell && wf !== "buy") {
+        lastSigGlobal = gIdx;
+        signals.push({ idx, side: "SELL", cx, b, yH, yL, vwapP });
+      }
+    }
+  });
+
+  // 3. Draw clean non-repainting BUY / SELL signal badges + latest 1:1.2 ENTRY / SL / TP lines
+  const recentSigs = signals.slice(-4);
+  recentSigs.forEach((sg, si) => {
+    const isBuy = sg.side === "BUY";
+    if (isBuy) {
+      const tipY = Math.max(padT + 46, sg.yH - 6);
+      ctx.fillStyle = "#34d399";
+      ctx.beginPath(); ctx.moveTo(sg.cx, tipY); ctx.lineTo(sg.cx - 8, tipY - 12); ctx.lineTo(sg.cx + 8, tipY - 12); ctx.fill();
+      drawPill(sg.cx - 28, tipY - 38, "BUY", "#059669", "#6ee7b7", "#ffffff");
+    } else {
+      const tipY = Math.min(padT + chartH - 46, sg.yL + 6);
+      ctx.fillStyle = "#fb7185";
+      ctx.beginPath(); ctx.moveTo(sg.cx, tipY); ctx.lineTo(sg.cx - 8, tipY + 12); ctx.lineTo(sg.cx + 8, tipY + 12); ctx.fill();
+      drawPill(sg.cx - 31, tipY + 16, "SELL", "#e11d48", "#fda4af", "#ffffff");
+    }
+
+    // On the newest signal only, draw verified 1:1.2 ENTRY / SL / TP dashed lines!
+    if (si === recentSigs.length - 1 && (slice.length - 1 - sg.idx) <= 22) {
+      const ent = sg.b.c;
+      const slDist = Math.max(ent * 0.0040, Math.abs(ent - sg.vwapP) * 1.35);
+      const sl = isBuy ? (ent - slDist) : (ent + slDist);
+      const tp = isBuy ? (ent + slDist * 1.2) : (ent - slDist * 1.2);
+      const drawSigLine = (p, col, bg, lbl) => {
+        const y = yP(p);
+        if (y < padT + 6 || y > padT + chartH - 6) return;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath(); ctx.moveTo(sg.cx, y); ctx.lineTo(axisX, y); ctx.stroke();
+        ctx.setLineDash([]);
+        drawPill(axisX - 6, y - 25, `${lbl} ${fmtP(p)}`, bg, col, "#ffffff", true);
+      };
+      drawSigLine(ent, "#38bdf8", "rgba(8,47,73,0.92)", "ENTRY");
+      drawSigLine(tp,  "#34d399", "rgba(6,78,59,0.92)", "TP");
+      drawSigLine(sl,  "#fb7185", "rgba(76,5,25,0.92)", "SL");
+    }
+  });
+  ctx.restore();
+
+  // Compact 2-Row Orderflow Footer (DELTA + CVD + TIME)
+  const fy = padT + chartH;
+  ctx.fillStyle = "#080b12";
+  ctx.fillRect(padL, fy, chartW + axisW, padB);
+  ctx.strokeStyle = "rgba(255,255,255,0.10)";
+  ctx.beginPath(); ctx.moveTo(padL, fy); ctx.lineTo(axisX + axisW, fy); ctx.stroke();
+  const labelEvery = Math.max(1, Math.ceil(64 / colW));
+  ctx.textAlign = "center";
+  footMeta.forEach((fm, i) => {
+    if (i % labelEvery !== 0) return;
+    ctx.font = "bold 12px monospace";
+    ctx.fillStyle = fm.del >= 0 ? "#34d399" : "#fb7185";
+    ctx.fillText((fm.del >= 0 ? "+" : "") + fmtK(fm.del), fm.cx, fy + 18);
+    ctx.font = "11px monospace";
+    ctx.fillStyle = fm.cvd >= 0 ? "#6ee7b7" : "#fda4af";
+    ctx.fillText((fm.cvd >= 0 ? "+" : "") + fmtK(fm.cvd), fm.cx, fy + 36);
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(fmtAxisTime(fm.t), fm.cx, fy + 56);
+  });
+  ctx.textAlign = "left";
+  ctx.font = "bold 11px monospace";
+  ctx.fillStyle = "#64748b";
+  ctx.fillText("DELTA", axisX + 8, fy + 18);
+  ctx.fillText("CVD",   axisX + 8, fy + 36);
+  ctx.fillText("TIME",  axisX + 8, fy + 56);
+
+  // Top-left minimal label & top-right Overall Buy vs Sell Sentiment box (BOOK + VOL + OVERALL)
+  drawPill(padL + 8, padT + 8, `SIMPLE COMBO · ORDERFLOW + TOP WALLS`, "rgba(11,17,32,0.90)", "#334155", "#e2e8f0");
+  let totBuyV = 0, totSellV = 0;
+  slice.forEach(b => {
+    const fpB = getRealBarClusters(b);
+    if (fpB && fpB.rows.length) {
+      for (const r of fpB.rows) { totBuyV += r.b; totSellV += r.s; }
+    } else {
+      const bv = Math.max(0, Math.min(b.v || 0, b.bv || 0));
+      totBuyV += bv;
+      totSellV += Math.max(0, (b.v || 0) - bv);
+    }
+  });
+  const boxW = isMob ? 240 : 332, boxH = 82;
+  const boxX = Math.max(padL + 6, axisX - boxW - 8), boxY = padT + 8;
+  ctx.fillStyle = "rgba(8, 11, 18, 0.92)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 6); ctx.fill(); ctx.stroke();
+  const drawSentRow = (lbl, bv, sv, ry) => {
+    const tot = bv + sv, bp = tot > 0 ? (bv / tot) * 100 : 50, sp = 100 - bp;
+    const bx = boxX + 52, bw = boxW - 60, bh = 18;
+    ctx.font = "bold 12px monospace"; ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(lbl, boxX + 8, ry + 13);
+    const gw = (bp / 100) * bw;
+    ctx.fillStyle = "#16a34a"; ctx.fillRect(bx, ry, gw, bh);
+    ctx.fillStyle = "#dc2626"; ctx.fillRect(bx + gw, ry, bw - gw, bh);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(`B ${bp.toFixed(0)}% ($${fmtK(bv)})`, bx + 5, ry + 13);
+    ctx.textAlign = "right";
+    ctx.fillText(`$${fmtK(sv)} ${sp.toFixed(0)}% S`, bx + bw - 5, ry + 13);
+    ctx.textAlign = "left";
+  };
+  drawSentRow("BOOK", totBid, totAsk, boxY + 8);
+  drawSentRow("VOL",  totBuyV, totSellV, boxY + 33);
+  const bkPct = (totBid + totAsk) > 0 ? (totBid / (totBid + totAsk)) * 100 : 50;
+  const vlPct = (totBuyV + totSellV) > 0 ? (totBuyV / (totBuyV + totSellV)) * 100 : 50;
+  const ovPct = Math.round(0.5 * (bkPct + vlPct));
+  const isBull = ovPct >= 50;
+  ctx.font = "bold 12px monospace";
+  ctx.fillStyle = isBull ? "#4ade80" : "#fb7185";
+  ctx.fillText(
+    isBull ? `SENTIMENT: BULLISH ${ovPct}% BUY` : `SENTIMENT: BEARISH ${100 - ovPct}% SELL`,
+    boxX + 8, boxY + 72
+  );
+
+  // Live price dashed line + countdown tag
+  const curY = yP(curP);
+  if (curY >= padT && curY <= padT + chartH) {
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(padL, curY); ctx.lineTo(axisX, curY); ctx.stroke();
+    ctx.setLineDash([]);
+    drawPriceTagWithTimer(axisX + 2, curY, axisW - 4, curP);
+  }
+
+  drawTargetOverlay(W, H, padL, padT, chartW, chartH, yP, curP);
+  drawCrosshair(W, H, padL, padT, chartW, chartH, minP, maxP, axisX);
+}
+
+// 7. REAL TICK FOOTPRINT + CLEAN COMBO (FOOTPRINT + HEATMAP + COB) RENDERER
+function drawFootprint(W, H, isCombo = false) {
+  const bars = S.bars;
+  const isMob = W <= 720;
+  const axisW = isMob ? 72 : 94;
+  const wallW = isCombo ? (isMob ? 98 : 138) : 0;
+  const padT = getHudBottom(), padR = wallW + axisW, padB = 112, padL = 4;
+  const chartW = Math.max(140, W - padL - padR);
+  const chartH = Math.max(120, H - padT - padB);
+  const axisX = padL + chartW + wallW;
+
+  const baseColW = (isMob ? 94 : 122) * S.zoomX;
+  const visibleCount = Math.max(3, Math.min(bars.length + (isCombo ? 2 : 0), Math.floor(chartW / baseColW)));
+  const defaultFuture = isCombo ? 1 : 0;
+  const maxOffset = Math.max(0, bars.length - visibleCount + defaultFuture);
+  const minOffset = -Math.floor(visibleCount * 0.7);
+  const offset = Math.max(minOffset, Math.min(maxOffset, Math.round(S.panX)));
+  const futureSlots = Math.max(0, defaultFuture - Math.min(0, offset));
+  const endIdx = Math.min(bars.length, bars.length - Math.max(0, offset));
+  const startIdx = Math.max(0, endIdx - Math.max(2, visibleCount - futureSlots));
+  const slice = bars.slice(startIdx, endIdx);
+  if (!slice.length) return;
+  const colW = chartW / visibleCount;
+
+  const { minP: rawMinP, maxP: rawMaxP } = calcPriceBounds(slice, isCombo ? 0.10 : 0.08);
+  const minP = rawMinP, maxP = rawMaxP;
+  const yP = p => padT + (1 - (p - minP) / Math.max(1e-9, maxP - minP)) * chartH;
+
+  // In COMBO mode: draw ultra-clean muted historical + live Bookmap heatmap behind footprint candles!
+  let comboBidRow = null, comboAskRow = null, comboMaxLive = 1, comboRows = 0, comboRowH = 0, comboMinP = minP, comboStep = 1;
+  if (isCombo) {
+    const rawBookStep = Math.max(S.heatmapBookStep || 1, 1e-6);
+    const scaleKey = `C|${S.sym}|${S.tf}|${S.heatmapCols.size}|${S.depth.bids.length}`;
+    if (!S.comboScale || S.comboScale.sym !== S.sym || S.comboScale.tf !== S.tf || (!S.dragMode && S.comboScale.key !== scaleKey)) {
+      const refBars = bars.slice(Math.max(0, bars.length - 60));
+      let rLo = Infinity, rHi = -Infinity;
+      refBars.forEach(b => { if (b.l < rLo) rLo = b.l; if (b.h > rHi) rHi = b.h; });
+      const refSpan = Math.max(rHi - rLo, rHi * 0.004, rawBookStep * 10) * 1.24;
+      const lockedStep = Math.max(rawBookStep, Math.ceil((refSpan / 34) / rawBookStep) * rawBookStep);
+      const rBandLo = rLo - refSpan * 0.8, rBandHi = rHi + refSpan * 0.8;
+      const fullBuckets = new Map();
+      const samples = [];
+      let livePeak = 1;
+      for (const [p, u] of S.depth.bids) { if (p < rBandLo || p > rBandHi) continue; const k = Math.floor(p / lockedStep); const nv = (fullBuckets.get(k) || 0) + u; fullBuckets.set(k, nv); if (nv > livePeak) livePeak = nv; }
+      for (const [p, u] of S.depth.asks) { if (p < rBandLo || p > rBandHi) continue; const k = Math.floor(p / lockedStep); const nv = (fullBuckets.get(k) || 0) + u; fullBuckets.set(k, nv); if (nv > livePeak) livePeak = nv; }
+      for (const v of fullBuckets.values()) if (v > 0) samples.push(v);
+      for (const colData of S.heatmapCols.values()) {
+        const cm = new Map();
+        for (const [p, bU, aU] of colData) { if (p < rBandLo || p > rBandHi) continue; const k = Math.floor(p / lockedStep); cm.set(k, (cm.get(k) || 0) + bU + aU); }
+        for (const v of cm.values()) if (v > 0) samples.push(v);
+      }
+      samples.sort((a, b) => a - b);
+      const qVal = q => samples.length ? samples[Math.min(samples.length - 1, Math.floor(samples.length * q))] : livePeak;
+      // Anchor ceiling to 96th percentile so one freak outlier wall never erases real resting bands!
+      const refPeak = Math.max(1000, qVal(0.96));
+      const useLog = (S.tf === "1h" || S.tf === "4h" || S.tf === "8h" || S.tf === "12h" || S.tf === "1d");
+      const cl = useLog ? Math.log1p(refPeak) : refPeak;
+      const fl = useLog ? Math.log1p(Math.max(1000, refPeak * 0.015)) : Math.min(refPeak * 0.25, Math.max(qVal(0.30), refPeak * 0.08));
+      S.comboScale = { key: scaleKey, sym: S.sym, tf: S.tf, useLog, step: lockedStep, floor: fl, ceil: Math.max(fl + 0.5, cl), maxLive: Math.max(livePeak, refPeak) };
+    }
+    comboStep = S.comboScale.step;
+    comboMinP = Math.floor(minP / comboStep) * comboStep;
+    const comboMaxP = Math.ceil(maxP / comboStep) * comboStep;
+    comboRows = Math.max(8, Math.min(140, Math.round((comboMaxP - comboMinP) / comboStep)));
+    comboRowH = chartH / comboRows;
+    const pToR = p => Math.floor((p - comboMinP) / comboStep);
+
+    comboBidRow = new Float32Array(comboRows);
+    comboAskRow = new Float32Array(comboRows);
+    const liveTot = new Float32Array(comboRows);
+    for (const [p, u] of S.depth.bids) { const r = pToR(p); if (r >= 0 && r < comboRows) { comboBidRow[r] += u; liveTot[r] += u; if (comboBidRow[r] > comboMaxLive) comboMaxLive = comboBidRow[r]; } }
+    for (const [p, u] of S.depth.asks) { const r = pToR(p); if (r >= 0 && r < comboRows) { comboAskRow[r] += u; liveTot[r] += u; if (comboAskRow[r] > comboMaxLive) comboMaxLive = comboAskRow[r]; } }
+    comboMaxLive = Math.max(comboMaxLive, S.comboScale.maxLive);
+
+    const totalCols = Math.max(2, visibleCount);
+    const subX = 4;
+    const texW = totalCols * subX;
+    const wf = S.wallFilter || "both";
+    const texKey = `C|${wf}|${S.sym}|${S.tf}|${S.dataVer}|${startIdx}|${endIdx}|${totalCols}|${comboMinP.toFixed(6)}|${comboMaxP.toFixed(6)}|${comboRows}`;
+    if (S.heatTexKey !== texKey || heatOff.width !== texW || heatOff.height !== comboRows) {
+      const hBid = new Float32Array(slice.length * comboRows);
+      const hAsk = new Float32Array(slice.length * comboRows);
+      const hasC = new Uint8Array(slice.length);
+      for (let c = 0; c < slice.length; c++) {
+        const cd = S.heatmapCols.get(slice[c].t);
+        if (!cd || !cd.length) continue;
+        hasC[c] = 1;
+        const base = c * comboRows;
+        for (const [p, bU, aU] of cd) { const r = pToR(p); if (r >= 0 && r < comboRows) { hBid[base + r] += bU; hAsk[base + r] += aU; } }
+      }
+      for (let c = 1; c < slice.length; c++) {
+        if (!hasC[c] && hasC[c - 1]) {
+          for (let r = 0; r < comboRows; r++) {
+            hBid[c * comboRows + r] = hBid[(c - 1) * comboRows + r] * 0.94;
+            hAsk[c * comboRows + r] = hAsk[(c - 1) * comboRows + r] * 0.94;
+          }
+        }
+      }
+      if (heatOff.width !== texW || heatOff.height !== comboRows) { heatOff.width = texW; heatOff.height = comboRows; }
+      const img = heatOffCtx.createImageData(texW, comboRows);
+      const pxData = img.data;
+      const useLog = S.comboScale.useLog, fl = S.comboScale.floor, den = Math.max(0.15, S.comboScale.ceil - fl);
+      const colB = (c, r) => (c < slice.length ? hBid[c * comboRows + r] : comboBidRow[r]);
+      const colA = (c, r) => (c < slice.length ? hAsk[c * comboRows + r] : comboAskRow[r]);
+      for (let c = 0; c < totalCols; c++) {
+        const cNext = Math.min(totalCols - 1, c + 1);
+        for (let r = 0; r < comboRows; r++) {
+          const b0 = wf === "sell" ? 0 : colB(c, r), b1 = wf === "sell" ? 0 : colB(cNext, r);
+          const a0 = wf === "buy" ? 0 : colA(c, r), a1 = wf === "buy" ? 0 : colA(cNext, r);
+          if (b0 <= 0 && b1 <= 0 && a0 <= 0 && a1 <= 0) continue;
+          const py = comboRows - 1 - r, rowBase = py * texW;
+          for (let s = 0; s < subX; s++) {
+            const frac = s / subX;
+            const bv = b0 + (b1 - b0) * frac;
+            const av = a0 + (a1 - a0) * frac;
+            const isBid = bv >= av;
+            const val = isBid ? bv : av;
+            if (val <= 0) continue;
+            const sv = useLog ? Math.log1p(val) : val;
+            if (sv <= fl) continue;
+            const norm = Math.max(0, Math.min(1, (sv - fl) / den));
+            const ratio = Math.pow(norm, useLog ? 1.15 : 1.08);
+            const [R, G, B, A] = isBid ? heatBidRGBA(ratio) : heatAskRGBA(ratio);
+            if (A <= 0) continue;
+            const offIdx = (rowBase + c * subX + s) * 4;
+            pxData[offIdx] = R; pxData[offIdx + 1] = G; pxData[offIdx + 2] = B;
+            // Clear 58% alpha so green buy walls & red sell walls glow clearly behind footprint numbers!
+            pxData[offIdx + 3] = Math.round(A * 0.58);
+          }
+        }
+      }
+      heatOffCtx.putImageData(img, 0, 0);
+      S.heatTexKey = texKey;
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const yTopHeat = yP(comboMaxP), yBotHeat = yP(comboMinP);
+    ctx.beginPath(); ctx.rect(padL, padT, chartW, chartH); ctx.clip();
+    ctx.drawImage(heatOff, padL, yTopHeat, chartW, Math.max(1, yBotHeat - yTopHeat));
+    ctx.restore();
+  } else if (S.depth.bids.length || S.depth.asks.length) {
+    // Side-colored resting-liquidity hint in pure FOOTPRINT mode
+    const wf = S.wallFilter || "both";
+    const fnRows = 96;
+    const fRowH = chartH / fnRows;
+    const fBid = new Float32Array(fnRows);
+    const fAsk = new Float32Array(fnRows);
+    let fMax = 1;
+    if (wf !== "sell") {
+      for (const [p, u] of S.depth.bids) {
+        const r = Math.floor(((p - minP) / (maxP - minP)) * fnRows);
+        if (r >= 0 && r < fnRows) { fBid[r] += u; if (fBid[r] > fMax) fMax = fBid[r]; }
+      }
+    }
+    if (wf !== "buy") {
+      for (const [p, u] of S.depth.asks) {
+        const r = Math.floor(((p - minP) / (maxP - minP)) * fnRows);
+        if (r >= 0 && r < fnRows) { fAsk[r] += u; if (fAsk[r] > fMax) fMax = fAsk[r]; }
+      }
+    }
+    const fVals = [];
+    for (let r = 0; r < fnRows; r++) { const v = Math.max(fBid[r], fAsk[r]); if (v > 0) fVals.push(v); }
+    fVals.sort((a, b) => a - b);
+    const fRef = fVals.length ? fVals[Math.min(fVals.length - 1, Math.floor(fVals.length * 0.94))] : fMax;
+    for (let r = 0; r < fnRows; r++) {
+      const isBid = fBid[r] >= fAsk[r];
+      const v = isBid ? fBid[r] : fAsk[r];
+      if (v <= 0) continue;
+      const ratio = Math.pow(Math.min(1, v / Math.max(1, fRef)), 1.05);
+      if (ratio < 0.18) continue;
+      ctx.fillStyle = heatSideCSS(ratio, isBid, 0.30);
+      ctx.fillRect(padL, padT + (fnRows - 1 - r) * fRowH, chartW, fRowH + 0.6);
+    }
+  }
+
+  // Grid lines
+  ctx.strokeStyle = "rgba(255,255,255,0.05)";
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "bold 13px monospace";
+  for (let g = 0; g <= 7; g++) {
+    const p = minP + (maxP - minP) * g / 7;
+    const y = yP(p);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + chartW, y); ctx.stroke();
+    ctx.fillText(fmtP(p), axisX + 8, y + 4);
+  }
+
+  // Running CVD across visible slice
+  let runCvd = 0;
+  let realBarsShown = 0;
+  const stepMs = TF_MS[S.tf];
+
+  slice.forEach((b, idx) => {
+    const x0 = padL + idx * colW;
+    const cx = x0 + colW / 2;
+    const up = b.c >= b.o;
+    const yO = yP(b.o), yC = yP(b.c), yH = yP(b.h), yL = yP(b.l);
+    const bodyW = Math.max(4, Math.min(8, colW * 0.08));
+    const sideW = Math.max(10, (colW - bodyW - 10) / 2);
+
+    const fp = getRealBarClusters(b);
+    let barDelta = b.del, barVol = b.v;
+
+    if (fp && fp.rows.length) {
+      realBarsShown++;
+      const rows = fp.rows;
+      const { pocIdx, maxSide, inVA, imbBuy, imbSell } = analyzeFootprintRows(rows);
+      // Compute exact tick-level delta when coverage >= 0.85 or live
+      if (fp.source === "live" || fp.coverage >= 0.85) {
+        let tb = 0, ts = 0;
+        for (const r of rows) { tb += r.b; ts += r.s; }
+        if (tb + ts > 0) { barVol = tb + ts; barDelta = tb - ts; }
+      }
+      const st = ROW_STEP[S.sym][S.tf] || 1;
+      const stepPx = Math.abs(yP(rows[0].p) - yP(rows[0].p - st));
+      const cellH = Math.max(15, Math.min(24, stepPx * 0.92));
+      // Pack rows tightly inside/just below candle if stepPx is much taller than cellH (eliminates big empty gaps!)
+      const tightPack = stepPx > cellH + 6;
+      const packPitch = cellH + 2;
+      const packTopY = Math.max(yH, 0.5 * (yH + yL) - ((rows.length - 1) * packPitch) / 2);
+
+      rows.forEach((r, ri) => {
+        const clampedP = Math.max(b.l, Math.min(b.h, r.p + st * 0.5));
+        const cy = tightPack ? (packTopY + ri * packPitch) : yP(clampedP);
+        if (cy < padT || cy > padT + chartH) return;
+        const isBuyImb = imbBuy.has(ri);
+        const isSellImb = imbSell.has(ri);
+
+        // Subtle dark scrim behind text in COMBO mode so numbers stay razor-sharp over bright yellow/red walls!
+        if (isCombo) {
+          ctx.fillStyle = "rgba(4, 6, 12, 0.56)";
+          ctx.fillRect(x0 + 2, cy - cellH / 2, colW - 4, cellH - 1);
+        }
+
+        // 70% Value Area subtle rail
+        if (inVA.has(ri)) {
+          ctx.fillStyle = "rgba(255,255,255,0.045)";
+          ctx.fillRect(x0 + 2, cy - cellH / 2, colW - 4, cellH - 1);
+        }
+
+        // Left: aggressive sells (hitting bids)
+        const leftLen = Math.max(2, (r.s / maxSide) * sideW);
+        ctx.fillStyle = isSellImb
+          ? "rgba(244, 63, 94, 0.58)"
+          : `rgba(244, 63, 94, ${(0.12 + 0.28 * (r.s / maxSide)).toFixed(2)})`;
+        ctx.fillRect(cx - bodyW / 2 - 2 - leftLen, cy - cellH / 2, leftLen, cellH - 1);
+
+        // Right: aggressive buys (lifting asks)
+        const rightLen = Math.max(2, (r.b / maxSide) * sideW);
+        ctx.fillStyle = isBuyImb
+          ? "rgba(16, 185, 129, 0.58)"
+          : `rgba(16, 185, 129, ${(0.12 + 0.28 * (r.b / maxSide)).toFixed(2)})`;
+        ctx.fillRect(cx + bodyW / 2 + 2, cy - cellH / 2, rightLen, cellH - 1);
+
+        // True Point of Control (POC) frame colored strictly by dominant side (buy green / sell red)
+        if (ri === pocIdx) {
+          ctx.strokeStyle = r.b >= r.s ? "#34d399" : "#fb7185";
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(cx - bodyW / 2 - 2 - sideW, cy - cellH / 2, sideW * 2 + bodyW + 4, cellH - 1);
+        }
+
+        // Numbers inside cells when readable
+        if (colW >= 68 && cellH >= 11) {
+          ctx.font = (isSellImb || isBuyImb) ? "bold 12px monospace" : "12px monospace";
+          ctx.textAlign = "right";
+          ctx.fillStyle = isSellImb ? "#ffe4e6" : "#fda4af";
+          ctx.fillText(fmtK(r.s), cx - bodyW / 2 - 4, cy + 4);
+          ctx.textAlign = "left";
+          ctx.fillStyle = isBuyImb ? "#d1fae5" : "#6ee7b7";
+          ctx.fillText(fmtK(r.b), cx + bodyW / 2 + 4, cy + 4);
+        }
+      });
+
+      // Provenance dot at top of bar (Green = Live Multi-Exch, Blue = Real Exchange Backfill)
+      ctx.fillStyle = fp.source === "live" ? "#10b981" : "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(cx, Math.max(padT + 6, yH - 7), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Honest OHLC-only candlestick when real ticks are not loaded yet (NO FAKE ROWS!)
+      const cw = Math.max(6, Math.min(22, colW * 0.28));
+      ctx.strokeStyle = up ? "rgba(52,211,153,0.65)" : "rgba(251,113,133,0.65)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(cx, yH); ctx.lineTo(cx, yL); ctx.stroke();
+      ctx.fillStyle = up ? "rgba(16,185,129,0.28)" : "rgba(244,63,94,0.28)";
+      ctx.fillRect(cx - cw / 2, Math.min(yO, yC), cw, Math.max(2, Math.abs(yC - yO)));
+      ctx.strokeRect(cx - cw / 2, Math.min(yO, yC), cw, Math.max(2, Math.abs(yC - yO)));
+    }
+
+    // Center candle spine on footprint bars
+    if (fp) {
+      ctx.strokeStyle = up ? "#34d399" : "#fb7185";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(cx, yH); ctx.lineTo(cx, yL); ctx.stroke();
+      ctx.fillStyle = up ? "#10b981" : "#f43f5e";
+      ctx.fillRect(cx - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(2, Math.abs(yC - yO)));
+    }
+
+    // Real Big Trade / Whale Bubbles — clustered per price zone so bubbles NEVER overlap!
+    if (S.showWhales && S.bigTrades.length) {
+      const bEnd = b.t + stepMs;
+      const barWhales = [];
+      for (const wt of S.bigTrades) {
+        if (wt.t >= b.t && wt.t < bEnd) {
+          const wy = yP(wt.p);
+          if (wy >= padT && wy <= padT + chartH) barWhales.push({ wy, usd: wt.usd, s: wt.s });
+        }
+      }
+      if (barWhales.length) {
+        barWhales.sort((a, z) => a.wy - z.wy);
+        const clusters = [];
+        for (const w of barWhales) {
+          const last = clusters.length ? clusters[clusters.length - 1] : null;
+          if (last && Math.abs(w.wy - last.wy) <= 28) {
+            const tot = last.tot + w.usd;
+            last.wy = (last.wy * last.tot + w.wy * w.usd) / tot;
+            last.tot = tot;
+            if (w.s) last.sell += w.usd; else last.buy += w.usd;
+          } else {
+            clusters.push({ wy: w.wy, tot: w.usd, buy: w.s ? 0 : w.usd, sell: w.s ? w.usd : 0 });
+          }
+        }
+        clusters.sort((a, z) => z.tot - a.tot);
+        const placed = [];
+        const baseW = SYM_MAP[S.sym].whaleUsd;
+        for (const cl of clusters) {
+          const rad = Math.max(8, Math.min(18, 5 + Math.sqrt(cl.tot / baseW) * 3.8));
+          if (placed.some(p => Math.abs(p.wy - cl.wy) < (p.rad + rad + 4))) continue;
+          placed.push({ ...cl, rad });
+          if (placed.length >= 3) break;
+        }
+        for (const cl of placed) {
+          const isSell = cl.sell > cl.buy;
+          ctx.beginPath();
+          ctx.arc(cx, cl.wy, cl.rad, 0, Math.PI * 2);
+          ctx.fillStyle = isSell ? "rgba(244,63,94,0.34)" : "rgba(16,185,129,0.34)";
+          ctx.fill();
+          ctx.strokeStyle = isSell ? "#fb7185" : "#34d399";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 11px monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(fmtK(cl.tot), cx, cl.wy + 4);
+          ctx.textAlign = "left";
+        }
+      }
+    }
+
+    // Footer: Delta, Delta%, Vol, CVD, Time
+    runCvd += barDelta;
+    const dp = barVol > 0 ? (barDelta / barVol) * 100 : 0;
+    const fy = padT + chartH;
+    ctx.textAlign = "center";
+    ctx.font = "bold 12px monospace";
+    ctx.fillStyle = barDelta >= 0 ? "#34d399" : "#fb7185";
+    ctx.fillText((barDelta >= 0 ? "+" : "") + fmtK(barDelta), cx, fy + 16);
+    ctx.font = "12px monospace";
+    ctx.fillStyle = dp >= 0 ? "#6ee7b7" : "#fda4af";
+    ctx.fillText((dp >= 0 ? "+" : "") + dp.toFixed(0) + "%", cx, fy + 33);
+    ctx.fillStyle = "#a3a3a3";
+    ctx.fillText(fmtK(barVol), cx, fy + 50);
+    ctx.fillStyle = runCvd >= 0 ? "#34d399" : "#fb7185";
+    ctx.fillText((runCvd >= 0 ? "+" : "") + fmtK(runCvd), cx, fy + 67);
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(fmtAxisTime(b.t), cx, fy + 86);
+    ctx.textAlign = "left";
+  });
+
+  // Footer row labels on right axis
+  const fy = padT + chartH;
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "bold 12px monospace";
+  ctx.fillText("DELTA", axisX + 8, fy + 16);
+  ctx.fillText("DEL %", axisX + 8, fy + 33);
+  ctx.fillText("VOL", axisX + 8, fy + 50);
+  ctx.fillText("CVD", axisX + 8, fy + 67);
+
+  // Right-side COB ladder + Live Bid/Ask spread lines + Top-right BOOK/VOL split in COMBO mode
+  if (isCombo && comboBidRow && comboAskRow) {
+    const wallX = padL + chartW + 2;
+    const nowX = padL + slice.length * colW;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(nowX, padT); ctx.lineTo(nowX, padT + chartH); ctx.stroke();
+
+    ctx.fillStyle = "#080b10";
+    ctx.fillRect(wallX, padT, wallW - 2, chartH);
+    const useLogCob = S.comboScale && S.comboScale.useLog;
+    const cobLo = Math.log1p(Math.max(5000, comboMaxLive * 0.0015));
+    const cobHi = Math.log1p(Math.max(10000, comboMaxLive));
+    const cobDen = Math.max(0.15, cobHi - cobLo);
+    const cobW = v => useLogCob
+      ? Math.max(2, Math.pow(Math.max(0, Math.min(1, (Math.log1p(v) - cobLo) / cobDen)), 1.2) * (wallW - 10))
+      : Math.max(2, (v / Math.max(1, comboMaxLive)) * (wallW - 10));
+
+    let totBid = 0, totAsk = 0;
+    const wfCob = S.wallFilter || "both";
+    const wallPeaks = [];
+    for (let r = 0; r < comboRows; r++) {
+      const b = comboBidRow[r], a = comboAskRow[r];
+      totBid += b; totAsk += a;
+      const pTop = comboMinP + (r + 1) * comboStep;
+      const pBot = comboMinP + r * comboStep;
+      const yTop = Math.max(padT, yP(pTop));
+      const yBot = Math.min(padT + chartH, yP(pBot));
+      const hBar = Math.max(1.5, yBot - yTop - 1);
+      if (yBot <= padT || yTop >= padT + chartH) continue;
+      if (a > 0 && wfCob !== "buy") { ctx.fillStyle = "rgba(220, 38, 38, 0.85)"; ctx.fillRect(wallX + 2, yTop, cobW(a), hBar); }
+      if (b > 0 && wfCob !== "sell") { ctx.fillStyle = "rgba(22, 163, 74, 0.85)"; ctx.fillRect(wallX + 2, yTop, cobW(b), hBar); }
+      const v = wfCob === "buy" ? b : (wfCob === "sell" ? a : Math.max(b, a));
+      if (v >= comboMaxLive * 0.16) wallPeaks.push({ y: 0.5 * (yTop + yBot), v });
+    }
+    wallPeaks.sort((x, y) => y.v - x.v);
+    const placedY = [];
+    ctx.font = "bold 12px monospace"; ctx.textAlign = "right"; ctx.fillStyle = "#ffffff";
+    for (const pk of wallPeaks) {
+      if (placedY.some(py => Math.abs(py - pk.y) < 19)) continue;
+      placedY.push(pk.y);
+      ctx.fillText(`$${fmtK(pk.v)}`, wallX + wallW - 5, pk.y + 4);
+      if (placedY.length >= 8) break;
+    }
+    ctx.textAlign = "left";
+
+    // Live Best Bid / Best Ask dashed lines across future slot into COB
+    const bestBid = S.depth.bids.length ? S.depth.bids[0][0] : bars[bars.length - 1].c;
+    const bestAsk = S.depth.asks.length ? S.depth.asks[0][0] : bars[bars.length - 1].c;
+    for (const [pxL, colL] of [[bestAsk, "rgba(251,113,133,0.85)"], [bestBid, "rgba(52,211,153,0.85)"]]) {
+      const yL = yP(pxL);
+      if (yL >= padT && yL <= padT + chartH) {
+        ctx.strokeStyle = colL; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(nowX, yL); ctx.lineTo(wallX, yL); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Compact top-right BOOK / VOL Buy vs Sell split panel
+    let totBuyV = 0, totSellV = 0;
+    slice.forEach(b => {
+      const bv = Math.max(0, Math.min(b.v || 0, b.bv || 0));
+      totBuyV += bv; totSellV += Math.max(0, (b.v || 0) - bv);
+    });
+    const boxW = isMob ? 236 : 332, boxH = 80;
+    const boxX = Math.max(padL + 4, padL + chartW - boxW - 6), boxY = padT + 4;
+    ctx.fillStyle = "rgba(8, 11, 18, 0.90)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+    const drawSplit = (lbl, bv, sv, ry) => {
+      const tot = bv + sv, bp = tot > 0 ? (bv / tot) * 100 : 50, sp = 100 - bp;
+      const bx = boxX + 52, bw = boxW - 60, bh = 17;
+      ctx.font = "bold 12px monospace"; ctx.fillStyle = "#cbd5e1";
+      ctx.fillText(lbl, boxX + 7, ry + 13);
+      const gw = (bp / 100) * bw;
+      ctx.fillStyle = "#16a34a"; ctx.fillRect(bx, ry, gw, bh);
+      ctx.fillStyle = "#dc2626"; ctx.fillRect(bx + gw, ry, bw - gw, bh);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(`B ${bp.toFixed(0)}% ($${fmtK(bv)})`, bx + 5, ry + 13);
+      ctx.textAlign = "right";
+      ctx.fillText(`$${fmtK(sv)} ${sp.toFixed(0)}% S`, bx + bw - 5, ry + 13);
+      ctx.textAlign = "left";
+    };
+    drawSplit("BOOK", totBid, totAsk, boxY + 8);
+    drawSplit("VOL", totBuyV, totSellV, boxY + 32);
+    const netWall = totBid - totAsk;
+    const biasTxt = netWall >= 0 ? `WALL BIAS: BULLISH (+$${fmtK(netWall)})` : `WALL BIAS: BEARISH (-$${fmtK(-netWall)})`;
+    ctx.font = "bold 12px monospace";
+    ctx.fillStyle = netWall >= 0 ? "#4ade80" : "#fb7185";
+    ctx.fillText(biasTxt, boxX + 8, boxY + 71);
+  }
+
+  // Legend top-left below HUD
+  ctx.fillStyle = "rgba(0,0,0,0.82)";
+  ctx.fillRect(padL + 4, padT + 4, isCombo ? 330 : 370, 26);
+  ctx.font = "bold 12px monospace";
+  if (isCombo) {
+    ctx.fillStyle = "#e879f9";
+    ctx.fillText(`● COMBO`, padL + 10, padT + 21);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(`HEATMAP WALLS + FOOTPRINT (${realBarsShown}/${slice.length})`, padL + 84, padT + 21);
+  } else {
+    ctx.fillStyle = "#10b981";
+    ctx.fillText(`● LIVE`, padL + 10, padT + 21);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText(`● REAL TICKS`, padL + 72, padT + 21);
+    ctx.fillStyle = "#a3a3a3";
+    ctx.fillText(`(${realBarsShown}/${slice.length} REAL · ZERO FAKE)`, padL + 178, padT + 21);
+  }
+
+  // Last price line + tag
+  const curP = bars[bars.length - 1].c;
+  const curY = yP(curP);
+  if (curY >= padT && curY <= padT + chartH) {
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(padL, curY); ctx.lineTo(padL + chartW, curY); ctx.stroke();
+    ctx.setLineDash([]);
+    drawPriceTagWithTimer(axisX + 2, curY, axisW - 4, curP);
+  }
+
+  drawTargetOverlay(W, H, padL, padT, chartW, chartH, yP, curP);
+  drawCrosshair(W, H, padL, padT, chartW, chartH, minP, maxP, axisX);
+}
+
+// 8. AUTHENTIC BOOKMAP / DEEPCHARTS REAL ORDER BOOK HEATMAP RENDERER
+function drawHeatmap(W, H) {
+  const bars = S.bars;
+  const isMob = W <= 720;
+  const padT = getHudBottom(), padB = 34, padL = 4;
+  const wallW = isMob ? 128 : 186;
+  const axisW = isMob ? 72 : 94;
+  const heatW = Math.max(120, W - padL - wallW - axisW);
+  const chartH = Math.max(120, H - padT - padB);
+
+  // Pure Bookmap black backdrop
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, W, H);
+
+  const visibleN = Math.max(16, Math.min(bars.length + 20, Math.round((isMob ? 48 : 80) / S.zoomX)));
+  const defaultFuture = Math.max(3, Math.min(14, Math.round(visibleN * 0.14)));
+  const maxOff = Math.max(0, bars.length - 6);
+  const minOff = -Math.floor(visibleN * 0.25);
+  const off = Math.max(minOff, Math.min(maxOff, Math.round(S.panX)));
+  const futureSlots = Math.min(Math.floor(visibleN * 0.35), Math.max(0, defaultFuture - Math.min(0, off)));
+  const endIdx = Math.max(6, Math.min(bars.length, bars.length - Math.max(0, off)));
+  const histSlots = Math.max(4, visibleN - futureSlots);
+  const startIdx = Math.max(0, endIdx - histSlots);
+  const slice = bars.slice(startIdx, endIdx);
+  if (!slice.length) return;
+
+  const { minP: rawMinP, maxP: rawMaxP } = calcPriceBounds(slice, 0.16);
+  // Lock row step & color scale globally per (sym, tf) so panning/zooming NEVER shifts colors!
+  const rawBookStep = Math.max(S.heatmapBookStep || 1, 1e-6);
+  const scaleKey = `${S.sym}|${S.tf}|${S.heatmapCols.size}|${S.depth.bids.length}`;
+  if (!S.heatScale || S.heatScale.sym !== S.sym || S.heatScale.tf !== S.tf || (!S.dragMode && S.heatScale.key !== scaleKey)) {
+    const refBars = bars.slice(Math.max(0, bars.length - 80));
+    let rLo = Infinity, rHi = -Infinity;
+    refBars.forEach(b => { if (b.l < rLo) rLo = b.l; if (b.h > rHi) rHi = b.h; });
+    const refSpan = Math.max(rHi - rLo, rHi * 0.004, rawBookStep * 12) * 1.32;
+    const lockedStep = Math.max(rawBookStep, Math.ceil((refSpan / 38) / rawBookStep) * rawBookStep);
+    const rBandLo = rLo - refSpan * 0.85, rBandHi = rHi + refSpan * 0.85;
+    const fullBuckets = new Map();
+    const samples = [];
+    for (const [p, u] of S.depth.bids) {
+      if (p < rBandLo || p > rBandHi) continue;
+      const k = Math.floor(p / lockedStep);
+      fullBuckets.set(k, (fullBuckets.get(k) || 0) + u);
+    }
+    for (const [p, u] of S.depth.asks) {
+      if (p < rBandLo || p > rBandHi) continue;
+      const k = Math.floor(p / lockedStep);
+      fullBuckets.set(k, (fullBuckets.get(k) || 0) + u);
+    }
+    let livePeak = 1;
+    for (const v of fullBuckets.values()) { if (v > livePeak) livePeak = v; if (v > 0) samples.push(v); }
+    for (const colData of S.heatmapCols.values()) {
+      const cm = new Map();
+      for (const [p, bU, aU] of colData) {
+        if (p < rBandLo || p > rBandHi) continue;
+        const k = Math.floor(p / lockedStep);
+        cm.set(k, (cm.get(k) || 0) + bU + aU);
+      }
+      for (const v of cm.values()) if (v > 0) samples.push(v);
+    }
+    samples.sort((a, b) => a - b);
+    const qVal = q => samples.length ? samples[Math.min(samples.length - 1, Math.floor(samples.length * q))] : livePeak;
+    // Anchor ceiling to 96th percentile so one freak outlier wall never erases real liquidity bands!
+    const refPeak = Math.max(1000, qVal(0.96));
+    const useLog = (S.tf === "1h" || S.tf === "4h" || S.tf === "8h" || S.tf === "12h" || S.tf === "1d");
+    const cl = useLog ? Math.log1p(refPeak) : refPeak;
+    const fl = useLog ? Math.log1p(Math.max(1000, refPeak * 0.008)) : Math.min(refPeak * 0.20, Math.max(qVal(0.25), refPeak * 0.06));
+    S.heatScale = {
+      key: scaleKey, sym: S.sym, tf: S.tf, useLog,
+      step: lockedStep, floor: fl, ceil: Math.max(fl + 0.5, cl), maxLive: Math.max(livePeak, refPeak)
+    };
+  }
+  const targetStep = S.heatScale.step;
+  const minP = Math.floor(rawMinP / targetStep) * targetStep;
+  const maxP = Math.ceil(rawMaxP / targetStep) * targetStep;
+  const nRows = Math.max(8, Math.min(180, Math.round((maxP - minP) / targetStep)));
+  const rowH = chartH / nRows;
+  const colW = heatW / visibleN;
+  const priceToRow = p => Math.floor((p - minP) / targetStep);
+  const yP = p => padT + (1 - (p - minP) / Math.max(1e-9, maxP - minP)) * chartH;
+
+  // Build real recorded historical bid & ask grids strictly from S.heatmapCols
+  const rawBidGrid = new Float32Array(slice.length * nRows);
+  const rawAskGrid = new Float32Array(slice.length * nRows);
+  const hasCol = new Uint8Array(slice.length);
+  let recordedColsInView = 0;
+
+  for (let c = 0; c < slice.length; c++) {
+    const colData = S.heatmapCols.get(slice[c].t);
+    if (!colData || !colData.length) continue;
+    hasCol[c] = 1;
+    recordedColsInView++;
+    const base = c * nRows;
+    for (const [p, bUsd, aUsd] of colData) {
+      const r = priceToRow(p);
+      if (r >= 0 && r < nRows) { rawBidGrid[base + r] += bUsd; rawAskGrid[base + r] += aUsd; }
+    }
+  }
+
+  // Bin live consolidated 8-exchange L2 depth into exact book_step rows
+  const liveBidRow = new Float32Array(nRows);
+  const liveAskRow = new Float32Array(nRows);
+  const liveTotRow = new Float32Array(nRows);
+  let maxLive = 1;
+  for (const [p, u] of S.depth.bids) {
+    const r = priceToRow(p);
+    if (r >= 0 && r < nRows) {
+      liveBidRow[r] += u; liveTotRow[r] += u;
+      if (liveBidRow[r] > maxLive) maxLive = liveBidRow[r];
+    }
+  }
+  for (const [p, u] of S.depth.asks) {
+    const r = priceToRow(p);
+    if (r >= 0 && r < nRows) {
+      liveAskRow[r] += u; liveTotRow[r] += u;
+      if (liveAskRow[r] > maxLive) maxLive = liveAskRow[r];
+    }
+  }
+
+  // Crisp horizontal bands (ZERO vertical blur so each exact dollar level stays razor-sharp!)
+  const smoothBid = new Float32Array(slice.length * nRows);
+  const smoothAsk = new Float32Array(slice.length * nRows);
+  for (let c = 0; c < slice.length; c++) {
+    const base = c * nRows;
+    if (hasCol[c]) {
+      for (let r = 0; r < nRows; r++) { smoothBid[base + r] = rawBidGrid[base + r]; smoothAsk[base + r] = rawAskGrid[base + r]; }
+    } else if (c > 0 && hasCol[c - 1]) {
+      for (let r = 0; r < nRows; r++) {
+        smoothBid[base + r] = smoothBid[(c - 1) * nRows + r] * 0.94;
+        smoothAsk[base + r] = smoothAsk[(c - 1) * nRows + r] * 0.94;
+      }
+    }
+  }
+
+  // Use globally locked scale so panning or zooming NEVER shifts heatmap colors!
+  const useLog = S.heatScale.useLog;
+  const pFloor = S.heatScale.floor;
+  const pCeil = S.heatScale.ceil;
+  const denom = Math.max(0.15, pCeil - pFloor);
+  maxLive = Math.max(maxLive, S.heatScale.maxLive);
+
+  // 1. Render side-colored (Green Bids / Red Asks) horizontal ribbons with GPU texture caching!
+  const totalCols = Math.max(2, visibleN);
+  const subX = 4;
+  const texW = totalCols * subX;
+  const wf = S.wallFilter || "both";
+  const texKey = `H|${wf}|${S.sym}|${S.tf}|${S.dataVer}|${startIdx}|${endIdx}|${totalCols}|${minP.toFixed(6)}|${maxP.toFixed(6)}|${nRows}|${recordedColsInView}`;
+  if (S.heatTexKey !== texKey || heatOff.width !== texW || heatOff.height !== nRows) {
+    if (heatOff.width !== texW || heatOff.height !== nRows) {
+      heatOff.width = texW;
+      heatOff.height = nRows;
+    }
+    const img = heatOffCtx.createImageData(texW, nRows);
+    const pxData = img.data;
+    const colB = (c, r) => (c < slice.length ? smoothBid[c * nRows + r] : liveBidRow[r]);
+    const colA = (c, r) => (c < slice.length ? smoothAsk[c * nRows + r] : liveAskRow[r]);
+    for (let c = 0; c < totalCols; c++) {
+      const cNext = Math.min(totalCols - 1, c + 1);
+      for (let r = 0; r < nRows; r++) {
+        const b0 = wf === "sell" ? 0 : colB(c, r), b1 = wf === "sell" ? 0 : colB(cNext, r);
+        const a0 = wf === "buy" ? 0 : colA(c, r), a1 = wf === "buy" ? 0 : colA(cNext, r);
+        if (b0 <= 0 && b1 <= 0 && a0 <= 0 && a1 <= 0) continue;
+        const py = nRows - 1 - r;
+        const rowBase = py * texW;
+        for (let s = 0; s < subX; s++) {
+          const frac = s / subX;
+          const bv = b0 + (b1 - b0) * frac;
+          const av = a0 + (a1 - a0) * frac;
+          const isBid = bv >= av;
+          const val = isBid ? bv : av;
+          if (val <= 0) continue;
+          const sv = useLog ? Math.log1p(val) : val;
+          if (sv <= pFloor) continue;
+          const norm = Math.max(0, Math.min(1, (sv - pFloor) / denom));
+          const ratio = Math.pow(norm, useLog ? 1.12 : 1.05);
+          const [R, G, B, A] = isBid ? heatBidRGBA(ratio) : heatAskRGBA(ratio);
+          if (A <= 0) continue;
+          const offIdx = (rowBase + c * subX + s) * 4;
+          pxData[offIdx] = R;
+          pxData[offIdx + 1] = G;
+          pxData[offIdx + 2] = B;
+          pxData[offIdx + 3] = A;
+        }
+      }
+    }
+    heatOffCtx.putImageData(img, 0, 0);
+    S.heatTexKey = texKey;
+  }
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(heatOff, padL, padT, heatW, chartH);
+  ctx.restore();
+
+  const nowX = padL + slice.length * colW;
+  const axisX = padL + heatW + wallW;
+
+  // Faint vertical time grid only (zero horizontal lines cluttering the clouds!)
+  ctx.strokeStyle = "rgba(255,255,255,0.06)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 3]);
+  for (let idx = 0; idx < slice.length; idx++) {
+    if (idx % Math.max(1, Math.ceil(90 / colW)) === 0) {
+      const cx = padL + (idx + 0.5) * colW;
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + chartH); ctx.stroke();
+      ctx.font = "bold 12px monospace"; ctx.textAlign = "center"; ctx.fillStyle = "#94a3b8";
+      ctx.fillText(fmtAxisTime(slice[idx].t), cx, H - 10);
+      ctx.textAlign = "left";
+    }
+  }
+  ctx.setLineDash([]);
+
+  // 2. Clean Bookmap stepped green/red Bid-Ask price line + 3D-shaded translucent Volume Bubbles (no candlestick clutter!)
+  let maxBarV = 1;
+  slice.forEach(b => { if (b.v > maxBarV) maxBarV = b.v; });
+
+  ctx.save();
+  // Stepped emerald/crimson mid path (bold & high-contrast over heat clouds)
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (let idx = 1; idx < slice.length; idx++) {
+    const xPrev = padL + (idx - 0.5) * colW;
+    const xCur = padL + (idx + 0.5) * colW;
+    const yPrev = yP(slice[idx - 1].c);
+    const yCur = yP(slice[idx].c);
+    ctx.strokeStyle = "rgba(0,0,0,0.65)";
+    ctx.lineWidth = 5.2;
+    ctx.beginPath(); ctx.moveTo(xPrev, yPrev); ctx.lineTo(xCur, yPrev); ctx.lineTo(xCur, yCur); ctx.stroke();
+    ctx.strokeStyle = slice[idx].c >= slice[idx - 1].c ? "#22c55e" : "#ef4444";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(xPrev, yPrev); ctx.lineTo(xCur, yPrev); ctx.lineTo(xCur, yCur); ctx.stroke();
+  }
+
+  // Translucent 3D-shaded split Buy/Sell volume bubbles (Bookmap style!)
+  if (S.showWhales) {
+    slice.forEach((b, idx) => {
+      if (b.v < maxBarV * 0.16) return;
+      const cx = padL + (idx + 0.5) * colW;
+      const yB = yP(b.c);
+      const buyFrac = b.v > 0 ? Math.max(0.06, Math.min(0.94, b.bv / b.v)) : 0.5;
+      const rad = Math.max(4.5, Math.min(20, Math.sqrt(b.v / maxBarV) * 18));
+      const splitY = yB - rad + (1 - buyFrac) * (2 * rad);
+      // Clip circle & fill top red (sell) / bottom green (buy) like Bookmap spheres
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, yB, rad, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = "rgba(220, 38, 38, 0.78)";
+      ctx.fillRect(cx - rad, yB - rad, rad * 2, splitY - (yB - rad));
+      ctx.fillStyle = "rgba(34, 197, 94, 0.78)";
+      ctx.fillRect(cx - rad, splitY, rad * 2, (yB + rad) - splitY);
+      // 3D sphere highlight
+      const grad = ctx.createRadialGradient(cx - rad * 0.3, yB - rad * 0.3, rad * 0.1, cx, yB, rad);
+      grad.addColorStop(0, "rgba(255,255,255,0.34)");
+      grad.addColorStop(0.7, "rgba(255,255,255,0.0)");
+      grad.addColorStop(1, "rgba(0,0,0,0.42)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - rad, yB - rad, rad * 2, rad * 2);
+      ctx.restore();
+      ctx.beginPath(); ctx.arc(cx, yB, rad, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255,255,255,0.32)"; ctx.lineWidth = 1; ctx.stroke();
+    });
+  }
+  ctx.restore();
+
+  // Vertical subtle NOW divider
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(nowX, padT); ctx.lineTo(nowX, padT + chartH); ctx.stroke();
+
+  // 3. Right-side Bookmap COB (Current Order Book) horizontal Red Ask / Green Bid ladder (log-scaled so outer walls are visible!)
+  const wallX = padL + heatW + 2;
+  ctx.fillStyle = "#080b10";
+  ctx.fillRect(wallX, padT, wallW - 2, chartH);
+  const cobLo = Math.log1p(Math.max(5000, maxLive * 0.0015));
+  const cobHi = Math.log1p(Math.max(10000, maxLive));
+  const cobDen = Math.max(0.15, cobHi - cobLo);
+  const cobWidth = v => {
+    const f = Math.max(0, Math.min(1, (Math.log1p(v) - cobLo) / cobDen));
+    return Math.max(2, Math.pow(f, 1.25) * (wallW - 10));
+  };
+  for (let r = 0; r < nRows; r++) {
+    const b = liveBidRow[r], a = liveAskRow[r];
+    const y = padT + (nRows - 1 - r) * rowH;
+    const hBar = Math.max(1.5, rowH - 1);
+    if (a > 0 && wf !== "buy") {
+      ctx.fillStyle = "rgba(220, 38, 38, 0.86)";
+      ctx.fillRect(wallX + 2, y, cobWidth(a), hBar);
+    }
+    if (b > 0 && wf !== "sell") {
+      ctx.fillStyle = "rgba(22, 163, 74, 0.86)";
+      ctx.fillRect(wallX + 2, y, cobWidth(b), hBar);
+    }
+  }
+
+  // Peak wall size numbers on the COB ladder (includes major outer walls too!)
+  const wallPeaks = [];
+  for (let r = 0; r < nRows; r++) {
+    const b = liveBidRow[r], a = liveAskRow[r];
+    const v = wf === "buy" ? b : (wf === "sell" ? a : Math.max(b, a));
+    if (v >= maxLive * 0.015) wallPeaks.push({ r, v, isBid: b >= a });
+  }
+  wallPeaks.sort((x, y) => y.v - x.v);
+  const placedY = [];
+  ctx.font = "bold 13px monospace";
+  ctx.textAlign = "right";
+  for (const pk of wallPeaks) {
+    const y = padT + (nRows - 1 - pk.r) * rowH + rowH * 0.5;
+    if (placedY.some(py => Math.abs(py - y) < 20)) continue;
+    placedY.push(y);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(`$${fmtK(pk.v)}`, wallX + wallW - 6, y + 4);
+    if (placedY.length >= 10) break;
+  }
+  ctx.textAlign = "left";
+
+  // Price axis
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "bold 13px monospace";
+  for (let g = 0; g <= 7; g++) {
+    const p = minP + (maxP - minP) * g / 7;
+    ctx.fillText(fmtP(p), axisX + 8, yP(p) + 4);
+  }
+
+  // Live Best Ask (crimson dashed) & Best Bid (emerald dashed) spread lines
+  const mid = S.depth.mid || bars[bars.length - 1].c;
+  const bestBid = S.depth.bids.length ? S.depth.bids[0][0] : mid;
+  const bestAsk = S.depth.asks.length ? S.depth.asks[0][0] : mid;
+  const drawSpreadLine = (px, color) => {
+    const y = yP(px);
+    if (y >= padT && y <= padT + chartH) {
+      ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(nowX, y); ctx.lineTo(wallX, y); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  };
+  drawSpreadLine(bestAsk, "rgba(251, 113, 133, 0.85)");
+  drawSpreadLine(bestBid, "rgba(52, 211, 153, 0.85)");
+
+  // Status badge (top-left)
+  ctx.fillStyle = "rgba(4,8,18,0.85)";
+  ctx.fillRect(padL + 4, padT + 4, 430, 26);
+  ctx.font = "bold 12px monospace";
+  ctx.fillStyle = "#38bdf8";
+  ctx.fillText(`THERMAL BOOK HEATMAP · ${S.heatmapRecMins}m RECORDED (${recordedColsInView} BARS · 8 EXCHANGES)`, padL + 10, padT + 21);
+
+  // Top-right Bookmap-style Total Buy vs Total Sell Split (Book Resting + Aggressive Volume)
+  let totBid = 0, totAsk = 0, totBuyV = 0, totSellV = 0;
+  for (let r = 0; r < nRows; r++) { totBid += liveBidRow[r]; totAsk += liveAskRow[r]; }
+  slice.forEach(b => {
+    const bv = Math.max(0, Math.min(b.v || 0, b.bv || 0));
+    totBuyV += bv;
+    totSellV += Math.max(0, (b.v || 0) - bv);
+  });
+  const boxW = isMob ? 248 : 348, boxH = 84;
+  const boxX = Math.max(padL + 4, padL + heatW - boxW - 6);
+  const boxY = padT + 4;
+  ctx.fillStyle = "rgba(8, 11, 18, 0.90)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  ctx.lineWidth = 1;
+  ctx.fillRect(boxX, boxY, boxW, boxH);
+  ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+  const drawSplitRow = (label, buyV, sellV, rowY) => {
+    const tot = buyV + sellV;
+    const bPct = tot > 0 ? (buyV / tot) * 100 : 50;
+    const sPct = 100 - bPct;
+    const barX = boxX + 56, barW = boxW - 64, barH = 18;
+    ctx.font = "bold 12px monospace";
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(label, boxX + 8, rowY + 13);
+    const greenW = (bPct / 100) * barW;
+    ctx.fillStyle = "#16a34a";
+    ctx.fillRect(barX, rowY, greenW, barH);
+    ctx.fillStyle = "#dc2626";
+    ctx.fillRect(barX + greenW, rowY, barW - greenW, barH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 12px monospace";
+    ctx.fillText(`B ${bPct.toFixed(0)}% ($${fmtK(buyV)})`, barX + 5, rowY + 13);
+    ctx.textAlign = "right";
+    ctx.fillText(`$${fmtK(sellV)} ${sPct.toFixed(0)}% S`, barX + barW - 5, rowY + 13);
+    ctx.textAlign = "left";
+  };
+  drawSplitRow("BOOK", totBid, totAsk, boxY + 9);
+  drawSplitRow("VOL", totBuyV, totSellV, boxY + 34);
+  const netWallH = totBid - totAsk;
+  const biasTxtH = netWallH >= 0 ? `WALL BIAS: BULLISH (+$${fmtK(netWallH)})` : `WALL BIAS: BEARISH (-$${fmtK(-netWallH)})`;
+  ctx.font = "bold 12px monospace";
+  ctx.fillStyle = netWallH >= 0 ? "#4ade80" : "#fb7185";
+  ctx.fillText(biasTxtH, boxX + 8, boxY + 74);
+
+  const curY = yP(mid);
+  if (curY >= padT && curY <= padT + chartH) {
+    drawPriceTagWithTimer(axisX + 2, curY, axisW - 4, mid);
+  }
+  drawTargetOverlay(W, H, padL, padT, heatW, chartH, yP, mid);
+  drawCrosshair(W, H, padL, padT, heatW, chartH, minP, maxP, axisX);
+}
+
+function drawCrosshair(W, H, padL, padT, chartW, chartH, minP, maxP, axisX) {
+  if (S.mouseX < padL || S.mouseX > padL + chartW || S.mouseY < padT || S.mouseY > padT + chartH) return;
+  ctx.strokeStyle = "rgba(255,255,255,0.22)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(padL, S.mouseY); ctx.lineTo(padL + chartW, S.mouseY);
+  ctx.moveTo(S.mouseX, padT); ctx.lineTo(S.mouseX, padT + chartH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const hp = minP + (1 - (S.mouseY - padT) / chartH) * (maxP - minP);
+  ctx.fillStyle = "#262626";
+  ctx.fillRect(axisX + 2, S.mouseY - 12, W - axisX - 4, 24);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 13px monospace";
+  ctx.fillText(fmtP(hp), axisX + 8, S.mouseY + 4);
+}
+
+// 9. INTERACTION (Pan, Zoom, Axis drag, Touch)
+function doZoom(f) {
+  S.zoomX = Math.max(0.07, Math.min(4.0, S.zoomX * f));
+  scheduleRender();
+}
+function resetView() { S.zoomX = 1.0; S.zoomY = 1.0; S.panX = 0; S.panY = 0; S.smoothMinP = null; S.smoothMaxP = null; S.baseCenter = null; S.baseSpan = null; scheduleRender(); }
+
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const f = e.deltaY < 0 ? 1.14 : 0.87;
+  const onAxis = e.clientX > window.innerWidth - 110;
+  if (e.shiftKey || onAxis) {
+    S.zoomY = Math.max(0.08, Math.min(8.0, S.zoomY * f));
+  } else {
+    S.zoomX = Math.max(0.07, Math.min(4.0, S.zoomX * f));
+  }
+  scheduleRender();
+}, { passive: false });
+
+canvas.addEventListener("mousedown", e => {
+  const isAxis = e.clientX > window.innerWidth - 80;
+  S.dragMode = isAxis ? "axisY" : "pan";
+  S.dragStartX = e.clientX; S.dragStartY = e.clientY;
+  S.panStartX = S.panX; S.panStartY = S.panY; S.zoomYStart = S.zoomY;
+});
+window.addEventListener("mousemove", e => {
+  S.mouseX = e.clientX; S.mouseY = e.clientY;
+  if (S.dragMode === "pan") {
+    const dx = e.clientX - S.dragStartX, dy = e.clientY - S.dragStartY;
+    S.panX = Math.max(-150, S.panStartX + dx / (S.mode === "heatmap" ? 9 : 24));
+    const pxPerDollar = Math.max(120, window.innerHeight - 100) / Math.max(1e-6, S.lastPriceSpan || 100);
+    S.panY = S.panStartY + dy / pxPerDollar;
+  } else if (S.dragMode === "axisY") {
+    S.zoomY = Math.max(0.08, Math.min(8.0, S.zoomYStart * Math.exp(-(e.clientY - S.dragStartY) / 140)));
+  }
+  scheduleRender();
+});
+window.addEventListener("mouseup", () => { S.dragMode = null; });
+canvas.addEventListener("dblclick", resetView);
+
+// 10. ATOMIC FEED CONTROLLER & HUD WIRING
+function reloadFeed() {
+  S.reqGen++;
+  const gen = S.reqGen;
+  // Instant 0ms restore from browser RAM cache if we've viewed this coin+TF before!
+  const cached = VIEW_CACHE.get(`${S.sym}|${S.tf}`);
+  if (cached) {
+    S.bars = cached.bars;
+    S.serverClusters = cached.serverClusters;
+    S.liveClusters.clear();
+    S.heatmapCols = cached.heatmapCols;
+    S.depth = cached.depth;
+    S.heatmapRecMins = cached.heatmapRecMins;
+    S.heatmapBookStep = cached.heatmapBookStep;
+    S.bigTrades = cached.bigTrades;
+    S.snapTs = cached.snapTs;
+    S.loading = false;
+    S.zoomX = 1.0; S.zoomY = 1.0; S.panX = 0; S.panY = 0;
+    S.smoothMinP = null; S.smoothMaxP = null;
+    S.heatScale = null; S.comboScale = null; S.heatTexKey = ""; S.dataVer++;
+    if (S.bars.length) document.getElementById("px").textContent = fmtP(S.bars[S.bars.length - 1].c);
+    scheduleRender();
+  }
+  connectLiveWS(gen);
+  fetchKlines(gen, true);
+}
+
+const tpIn = document.getElementById("tpIn");
+const slIn = document.getElementById("slIn");
+function syncTargetInputs() {
+  const cfg = S.targetsByCoin[S.sym] || { tp: "", sl: "" };
+  tpIn.value = cfg.tp ?? ""; slIn.value = cfg.sl ?? "";
+}
+function saveTargetInputs() {
+  S.targetsByCoin[S.sym] = {
+    tp: tpIn.value.trim() === "" ? "" : parseFloat(tpIn.value),
+    sl: slIn.value.trim() === "" ? "" : parseFloat(slIn.value)
+  };
+  scheduleRender();
+}
+tpIn.addEventListener("input", saveTargetInputs);
+slIn.addEventListener("input", saveTargetInputs);
+
+document.getElementById("btnZoomIn").addEventListener("click", () => doZoom(1.25));
+document.getElementById("btnZoomOut").addEventListener("click", () => doZoom(0.8));
+document.getElementById("btnReset").addEventListener("click", resetView);
+document.getElementById("btnWhales").addEventListener("click", e => {
+  S.showWhales = !S.showWhales;
+  e.target.classList.toggle("active", S.showWhales);
+  scheduleRender();
+});
+document.getElementById("btnBackfill").addEventListener("click", () => {
+  if (!S.bars.length) return;
+  const endMs = S.backfillCursorMs || Date.now();
+  const stepSpan = Math.max(30 * 60000, TF_MS[S.tf] * 4);
+  const startMs = Math.max(S.bars[0].t, endMs - stepSpan);
+  S.backfillCursorMs = startMs;
+  triggerBackfill(S.reqGen, startMs, endMs, 35);
+});
+
+const scannerView = document.getElementById("scannerView");
+const exnessView = document.getElementById("exnessView");
+const btnScannerTab = document.getElementById("btnScannerTab");
+const btnExnessTab = document.getElementById("btnExnessTab");
+const EX = { riskInr: 550, inrRate: 104, lastData: null, busy: false };
+const SC = {
+  risk: 15,
+  soundOn: true,
+  lastData: null,
+  lastAlertBarMs: 0,
+  busy: false,
+};
+
+function playScannerBeep() {
+  if (!SC.soundOn) return;
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [660, 880, 1100].forEach((freq, i) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = "sine"; o.frequency.value = freq;
+      g.gain.setValueAtTime(0.08, ac.currentTime + i * 0.14);
+      g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + i * 0.14 + 0.25);
+      o.connect(g); g.connect(ac.destination);
+      o.start(ac.currentTime + i * 0.14);
+      o.stop(ac.currentTime + i * 0.14 + 0.26);
+    });
+  } catch (_) {}
+}
+
+function fmtScPrice(p) {
+  if (!isFinite(p)) return "--";
+  if (p >= 1000) return p.toFixed(1);
+  if (p >= 10) return p.toFixed(3);
+  if (p >= 0.1) return p.toFixed(4);
+  return p.toFixed(6);
+}
+function fmtScQty(q) {
+  if (!isFinite(q)) return "--";
+  if (q >= 1000) return Math.round(q).toLocaleString();
+  if (q >= 10) return q.toFixed(2);
+  return q.toFixed(4);
+}
+function fmtIstTime(ms) {
+  return new Date(ms).toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false
+  }) + " IST";
+}
+
+function copyOrderText(o, btn) {
+  const txt = `${o.side} ${o.sym} | Entry ${fmtScPrice(o.entry)} | SL ${fmtScPrice(o.sl)} (${o.sl_pct}%) | TP ${fmtScPrice(o.tp)} (${o.tp_pct}%) | Risk $${o.risk} | Notional $${o.notional} | Qty ${fmtScQty(o.qty)}`;
+  navigator.clipboard?.writeText(txt);
+  if (btn) { const old = btn.textContent; btn.textContent = "COPIED"; setTimeout(() => btn.textContent = old, 1200); }
+}
+
+function renderOrderTable(orders, isPreview) {
+  if (!orders || !orders.length) return `<div class="sc-muted">No orders qualify (need &gt;= 3 coins aligned with BTC Dual-EMA on the same 1h bar).</div>`;
+  const rows = orders.map((o, idx) => `
+    <tr>
+      <td class="${o.side === "LONG" ? "sc-long" : "sc-short"}">${o.side}</td>
+      <td><b>${o.coin}</b> <span style="color:#71717a">${o.sym}</span></td>
+      <td>${fmtScPrice(o.entry)}</td>
+      <td class="sc-short">${fmtScPrice(o.sl)} <span style="font-weight:400;opacity:.75">(${o.sl_pct}%)</span></td>
+      <td class="sc-long">${fmtScPrice(o.tp)} <span style="font-weight:400;opacity:.75">(${o.tp_pct}%)</span></td>
+      <td><b>$${o.notional.toLocaleString()}</b></td>
+      <td>${fmtScQty(o.qty)}</td>
+      <td>${o.vr}x / ${o.dl >= 0 ? "+" : ""}${(o.dl * 100).toFixed(0)}%</td>
+      <td><button class="sc-btn" data-copy-idx="${idx}" data-preview="${isPreview ? 1 : 0}">Copy</button></td>
+    </tr>`).join("");
+  return `<div style="overflow-x:auto"><table class="sc-tbl">
+    <thead><tr><th>Side</th><th>Coin</th><th>Entry</th><th>Stop Loss</th><th>TP (1.2R)</th><th>Notional</th><th>Qty</th><th>Vol / Delta</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function renderScannerUI() {
+  const d = SC.lastData;
+  if (!d || !d.ok) {
+    scannerView.innerHTML = `<div class="sc-wrap"><div class="sc-card"><div class="sc-muted">Loading 42-coin Dual-EMA 1h scanner...</div></div></div>`;
+    return;
+  }
+  const cl = d.closed, dv = d.developing;
+  const regCls = r => r === "LONG_ONLY" ? "long" : (r === "SHORT_ONLY" ? "short" : "chop");
+  const wRows = (dv.watchlist || []).map((w, i) => `
+    <tr>
+      <td><b>${w.coin}</b></td>
+      <td>${fmtScPrice(w.px)}</td>
+      <td style="color:${w.action === "SELL" ? "#fb7185" : "#34d399"};font-weight:700">${w.rule || "--"}</td>
+      <td style="color:${w.triggered ? "#fbbf24" : "#a1a1aa"}">${w.dist_pct >= 0 ? "+" : ""}${w.dist_pct}%</td>
+      <td>${w.vr}x / ${w.dl >= 0 ? "+" : ""}${(w.dl * 100).toFixed(0)}%</td>
+      <td>${w.triggered ? '<span class="sc-pill short" style="background:#451a03;color:#fbbf24">TRIGGERED</span>' : '<span style="color:#52525b">watching</span>'}</td>
+      <td><button class="sc-btn" data-arm-idx="${i}">+ Arm</button></td>
+    </tr>`).join("");
+
+  const rRows = (d.rules || []).map(r => `
+    <tr>
+      <td style="font-weight:800;color:${r.action === "BUY" || r.action === "LONG" ? "#34d399" : "#fb7185"}">${r.label}</td>
+      <td>${r.triggered ? '<span class="sc-pill long">TRIGGERED</span>' : '<span class="sc-pill info">ARMED</span>'}</td>
+      <td><button class="sc-btn" data-del-rule="${r.id}">Del</button></td>
+    </tr>`).join("");
+
+  scannerView.innerHTML = `<div class="sc-wrap">
+    <div class="sc-bar">
+      <span class="sc-pill ${regCls(dv.regime)}">BTC ${dv.regime}</span>
+      <span class="sc-pill info">${d.coins_scanned}/42 COINS · NEXT CLOSE ${d.mins_to_close}m</span>
+      <span class="sc-pill ${d.agent_connected > 0 ? "long" : "chop"}">AGENT BRIDGE: ${d.agent_connected > 0 ? "LISTENING" : "IDLE"}</span>
+      <div class="sc-ctrl">
+        <span style="font-size:12px;color:${d.slots_full ? "#fb7185" : "#94a3b8"};font-weight:700">Open ${d.active_trades ?? 0}/${d.max_trades ?? 5}${d.slots_full ? " (MUTED)" : ""}</span>
+        <button id="scSlotDec" class="sc-btn" title="Decrease open trades">−</button>
+        <button id="scSlotInc" class="sc-btn" title="Increase open trades">+</button>
+        <label for="scRiskIn">Risk $</label>
+        <input id="scRiskIn" type="number" min="5" max="200" step="1" value="${SC.risk}">
+        <button id="scSoundBtn" class="sc-btn ${SC.soundOn ? "on" : ""}">${SC.soundOn ? "SOUND ON" : "SOUND OFF"}</button>
+        <button id="scTestSoundBtn" class="sc-btn">TEST SOUND</button>
+        <button id="scRefreshBtn" class="sc-btn">${SC.busy ? "SCANNING..." : "REFRESH"}</button>
+      </div>
+    </div>
+
+    <div class="sc-card ${SC.scalpData && SC.scalpData.items && SC.scalpData.items.some(x => x.signal) ? "alert-live" : ""}">
+      <div class="sc-hdr">
+        <span class="sc-title">BTC &amp; ETH 1M WALL SCALP (LIGHTER / EXNESS RAW · 1:2 R:R)</span>
+        <span class="sc-sub">Held 8-Exchange Wall (&gt;=70%) + VR&gt;=1.4x + |Delta|&gt;=15% + 3x Imb + POC</span>
+      </div>
+      ${(() => {
+        const sc1 = SC.scalpData;
+        if (!sc1 || !sc1.ok) return `<div class="sc-muted">Loading live 1m BTC &amp; ETH wall-scalp checks...</div>`;
+        const liveSigs = (sc1.items || []).filter(x => x.signal).map(x => x.signal);
+        const statusRows = (sc1.items || []).map(it => {
+          const bw = it.bid_wall || {}, aw = it.ask_wall || {};
+          const wallTxt = (bw.held ? `<span class="sc-long">BID HELD $${fmtK(bw.usd)} @ ${fmtScPrice(bw.px)}</span>` : "") +
+            (bw.held && aw.held ? " · " : "") +
+            (aw.held ? `<span class="sc-short">ASK HELD $${fmtK(aw.usd)} @ ${fmtScPrice(aw.px)}</span>` : "") +
+            (!bw.held && !aw.held ? `<span style="color:#71717a">no held wall</span>` : "");
+          return `<tr>
+            <td><b>${it.coin}</b></td>
+            <td>${fmtScPrice(it.px)}</td>
+            <td>${wallTxt}</td>
+            <td>${it.vr}x / <span style="color:${it.dl >= 0 ? "#34d399" : "#fb7185"}">${it.dl >= 0 ? "+" : ""}${Math.round(it.dl * 100)}%</span></td>
+            <td>B:${it.buy_imb} / S:${it.sell_imb} · POC ${fmtScPrice(it.poc)}</td>
+            <td>${it.signal ? `<span class="sc-pill ${it.signal.side === "LONG" ? "long" : "short"}">${it.signal.side} NOW</span>` : `<span style="color:#52525b">wait</span>`}</td>
+          </tr>`;
+        }).join("");
+        const recRows = (sc1.recent || []).slice(0, 4).map(s => `
+          <tr>
+            <td>${fmtIstTime(s.ts)}</td>
+            <td class="${s.side === "LONG" ? "sc-long" : "sc-short"}">${s.side} ${s.coin}</td>
+            <td>${fmtScPrice(s.entry)}</td>
+            <td class="sc-short">${fmtScPrice(s.sl)} (${s.sl_pct}%)</td>
+            <td class="sc-long">${fmtScPrice(s.tp)} (${s.tp_pct}%)</td>
+            <td>$${s.notional} / ${fmtScQty(s.qty)}</td>
+          </tr>`).join("");
+        return `
+          ${liveSigs.length ? renderOrderTable(liveSigs, false) : ""}
+          <div style="overflow-x:auto"><table class="sc-tbl">
+            <thead><tr><th>Coin</th><th>1m Close</th><th>8-Exch Wall Status</th><th>Vol / Delta</th><th>3x Imb / POC</th><th>Status</th></tr></thead>
+            <tbody>${statusRows}</tbody></table></div>
+          ${recRows ? `<div class="sc-sub" style="margin-top:8px;margin-bottom:4px">Recent 1m Wall Scalp Signals:</div>
+            <div style="overflow-x:auto"><table class="sc-tbl"><thead><tr><th>Time</th><th>Signal</th><th>Entry</th><th>SL</th><th>TP (2R)</th><th>Notional / Qty</th></tr></thead><tbody>${recRows}</tbody></table></div>` : ""}`;
+      })()}
+    </div>
+
+    <div class="sc-card ${cl.signal_active ? "alert-live" : ""}">
+      <div class="sc-hdr">
+        <span class="sc-title">1. CONFIRMED ORDERS · LAST CLOSED 1H BAR (${fmtIstTime(cl.bar_open_ms)} - ${fmtIstTime(cl.bar_close_ms)})</span>
+        <span class="sc-pill ${cl.signal_active ? "long" : "chop"}">BREADTH ${cl.aligned_cnt}/3 (L:${cl.long_cnt} S:${cl.short_cnt}) · ${cl.signal_active ? "EXECUTE NOW" : "STAY FLAT"}</span>
+      </div>
+      ${renderOrderTable(cl.orders, false)}
+    </div>
+
+    <div class="sc-card ${dv.signal_active ? "alert-dev" : ""}">
+      <div class="sc-hdr">
+        <span class="sc-title">2. DEVELOPING 1H BAR PREVIEW (CLOSES AT ${fmtIstTime(dv.bar_close_ms)} · WAIT FOR CLOSE!)</span>
+        <span class="sc-pill ${dv.signal_active ? "short" : "chop"}" style="${dv.signal_active ? "background:#451a03;color:#fbbf24" : ""}">FORMING ${dv.aligned_cnt}/3 (L:${dv.long_cnt} S:${dv.short_cnt})</span>
+      </div>
+      ${dv.signal_active ? renderOrderTable(dv.orders, true) : `<div class="sc-muted">Forming aligned coins: ${dv.aligned_cnt}/3${dv.forming && dv.forming.length ? " (" + dv.forming.map(x => x.coin).join(", ") + ")" : ""}. Wait for candle close with &gt;= 3 aligned.</div>`}
+    </div>
+
+    <div class="sc-card">
+      <div class="sc-hdr">
+        <span class="sc-title">3. ARMED PRICE TRIGGER RULES (WAKES AGENT + PLAYS SOUND)</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <input id="rlCoin" placeholder="BTC" style="width:66px;background:#09090d;border:1px solid #303042;color:#fff;border-radius:4px;padding:4px 6px;font:inherit">
+          <select id="rlOp" style="background:#09090d;border:1px solid #303042;color:#fff;border-radius:4px;padding:4px 6px;font:inherit"><option value="<">&lt;</option><option value=">">&gt;</option></select>
+          <input id="rlPx" type="number" step="any" placeholder="Price" style="width:86px;background:#09090d;border:1px solid #303042;color:#fff;border-radius:4px;padding:4px 6px;font:inherit">
+          <select id="rlAct" style="background:#09090d;border:1px solid #303042;color:#fff;border-radius:4px;padding:4px 6px;font:inherit"><option value="SELL">SELL</option><option value="BUY">BUY</option></select>
+          <button id="rlAddBtn" class="sc-btn on">+ ADD RULE</button>
+        </div>
+      </div>
+      ${rRows ? `<table class="sc-tbl"><thead><tr><th>Trigger Rule</th><th>Status</th><th></th></tr></thead><tbody>${rRows}</tbody></table>` : `<div class="sc-muted">No custom rules armed. Click "+ Arm" on any coin below or add one above.</div>`}
+    </div>
+
+    <div class="sc-card">
+      <div class="sc-hdr">
+        <span class="sc-title">4. CLOSEST COINS TO 20H BREAKOUT (SIGNAL RULES)</span>
+        <span class="sc-sub">Need breakout + VR &gt;= 1.2x + |Delta| &gt;= 5% + Breadth &gt;= 3</span>
+      </div>
+      <div style="overflow-x:auto"><table class="sc-tbl">
+        <thead><tr><th>Coin</th><th>Price</th><th>Signal Rule</th><th>Dist 20h</th><th>Vol / Delta</th><th>Status</th><th></th></tr></thead>
+        <tbody>${wRows}</tbody></table></div>
+    </div>
+  </div>`;
+
+  const rIn = document.getElementById("scRiskIn");
+  if (rIn) rIn.addEventListener("change", () => {
+    const v = parseFloat(rIn.value);
+    if (isFinite(v) && v >= 1) { SC.risk = v; fetchScanner(true); }
+  });
+  const sDec = document.getElementById("scSlotDec");
+  if (sDec) sDec.addEventListener("click", async () => {
+    const cur = d.active_trades ?? 0, mx = d.max_trades ?? 5;
+    await jget(`${API_BASE}/api/scanner/slots?active=${Math.max(0, cur - 1)}&max_trades=${mx}`, { method: "POST" }, 4000);
+    fetchScanner(true);
+  });
+  const sInc = document.getElementById("scSlotInc");
+  if (sInc) sInc.addEventListener("click", async () => {
+    const cur = d.active_trades ?? 0, mx = d.max_trades ?? 5;
+    await jget(`${API_BASE}/api/scanner/slots?active=${Math.min(mx, cur + 1)}&max_trades=${mx}`, { method: "POST" }, 4000);
+    fetchScanner(true);
+  });
+  const sBtn = document.getElementById("scSoundBtn");
+  if (sBtn) sBtn.addEventListener("click", () => { SC.soundOn = !SC.soundOn; renderScannerUI(); });
+  const tBtn = document.getElementById("scTestSoundBtn");
+  if (tBtn) tBtn.addEventListener("click", async () => {
+    playScannerBeep();
+    try { await jget(`${API_BASE}/api/scanner/test-sound`, { method: "POST" }, 3000); } catch (_) {}
+  });
+  const refBtn = document.getElementById("scRefreshBtn");
+  if (refBtn) refBtn.addEventListener("click", () => fetchScanner(true));
+  const addBtn = document.getElementById("rlAddBtn");
+  if (addBtn) addBtn.addEventListener("click", async () => {
+    const sym = document.getElementById("rlCoin").value.trim();
+    const op = document.getElementById("rlOp").value;
+    const px = parseFloat(document.getElementById("rlPx").value);
+    const act = document.getElementById("rlAct").value;
+    if (!sym || !isFinite(px) || px <= 0) return;
+    await jget(`${API_BASE}/api/scanner/rules?sym=${encodeURIComponent(sym)}&op=${encodeURIComponent(op)}&price=${px}&action=${act}`, { method: "POST" }, 4000);
+    fetchScanner(true);
+  });
+  scannerView.querySelectorAll("[data-del-rule]").forEach(btn => btn.addEventListener("click", async () => {
+    await jget(`${API_BASE}/api/scanner/rules/${btn.dataset.delRule}`, { method: "DELETE" }, 4000);
+    fetchScanner(true);
+  }));
+  scannerView.querySelectorAll("[data-arm-idx]").forEach(btn => btn.addEventListener("click", async () => {
+    const w = (dv.watchlist || [])[Number(btn.dataset.armIdx)];
+    if (!w || !w.trigger_px) return;
+    await jget(`${API_BASE}/api/scanner/rules?sym=${encodeURIComponent(w.sym)}&op=${encodeURIComponent(w.op)}&price=${w.trigger_px}&action=${w.action}`, { method: "POST" }, 4000);
+    fetchScanner(true);
+  }));
+  scannerView.querySelectorAll("[data-copy-idx]").forEach(btn => btn.addEventListener("click", () => {
+    const idx = Number(btn.dataset.copyIdx);
+    const arr = btn.dataset.preview === "1" ? dv.orders : cl.orders;
+    if (arr && arr[idx]) copyOrderText(arr[idx], btn);
+  }));
+}
+
+function connectScannerWS() {
+  try {
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsHost = API_BASE ? "127.0.0.1:8765" : location.host;
+    const ws = new WebSocket(`${wsProto}//${wsHost}/ws/scanner`);
+    ws.onmessage = ev => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === "test_sound" || m.type === "rule_triggered" || m.type === "preclose_1m_warning" || m.type === "closed_1h_signal") {
+          if (!m.muted_max_trades) playScannerBeep();
+          fetchScanner(true);
+        } else if (m.type === "exness_alert") {
+          if ((m.events || []).some(e => e.kind === "pyramid")) playScannerBeep();
+          fetchExnessBot(true);
+        } else if (m.type === "scalp_1m_signal") {
+          fetchScanner(true);
+        }
+      } catch (_) {}
+    };
+    ws.onclose = () => setTimeout(connectScannerWS, 4000);
+  } catch (_) {}
+}
+connectScannerWS();
+
+async function fetchScanner(force = false) {
+  if (SC.busy && !force) return;
+  SC.busy = true;
+  if (S.mode === "scanner" && SC.lastData) renderScannerUI();
+  try {
+    const [d, sc1] = await Promise.all([
+      jget(`${API_BASE}/api/scanner?risk=${SC.risk}&force=${force ? 1 : 0}`, {}, 9000),
+      jget(`${API_BASE}/api/scalp-1m?risk=${SC.risk}`, {}, 7000).catch(() => null),
+    ]);
+    if (sc1 && sc1.ok) SC.scalpData = sc1;
+    if (d && d.ok) {
+      SC.lastData = d;
+      const clCnt = d.closed?.signal_active ? d.closed.orders.length : 0;
+      const dvCnt = d.developing?.signal_active ? d.developing.orders.length : 0;
+      btnScannerTab.classList.toggle("confirmed", clCnt >= 3);
+      btnScannerTab.classList.toggle("hot", clCnt < 3 && dvCnt >= 3);
+      btnScannerTab.textContent = clCnt >= 3 ? `SCANNER (${clCnt} LIVE)` : (dvCnt >= 3 ? `SCANNER (${dvCnt} FORM)` : "SCANNER");
+      if (clCnt >= 3 && d.closed.bar_open_ms !== SC.lastAlertBarMs) {
+        SC.lastAlertBarMs = d.closed.bar_open_ms;
+        if (!d.slots_full) playScannerBeep();
+      }
+    }
+  } catch (_) {}
+  SC.busy = false;
+  if (S.mode === "scanner") renderScannerUI();
+}
+
+async function fetchExnessBot(force = false) {
+  if (EX.busy && !force) return;
+  EX.busy = true;
+  try {
+    const d = await jget(`${API_BASE}/api/exness-bot?risk_inr=${EX.riskInr}&inr_rate=${EX.inrRate}&force=${force ? 1 : 0}`, {}, 9000);
+    if (d && d.ok) {
+      EX.lastData = d;
+      const readySigs = (d.signals || []).filter(x => x.actionable).length;
+      const readyPyrs = (d.positions || []).filter(p => p.pyramid_ready_leg > 0).length;
+      if (btnExnessTab) {
+        btnExnessTab.classList.toggle("ready", readySigs > 0 || readyPyrs > 0);
+        btnExnessTab.textContent = readyPyrs > 0 ? `EXNESS (PYR!)` : (readySigs > 0 ? `EXNESS (${readySigs} GO)` : "EXNESS");
+      }
+    }
+  } catch (_) {}
+  EX.busy = false;
+  if (S.mode === "exness") renderExnessUI();
+}
+
+function renderExnessUI() {
+  const d = EX.lastData;
+  if (!d) {
+    exnessView.innerHTML = `<div style="color:#64748b;padding:24px;font-size:13px">Loading...</div>`;
+    return;
+  }
+  const fPx = (sym, p) => sym === "BTCUSDT" ? Number(p).toFixed(1) : Number(p).toFixed(2);
+  const sigCards = (d.signals || []).map((s, idx) => {
+    const isSell = s.side === "SELL", isBuy = s.side === "BUY";
+    const statusBg = s.actionable ? (isSell ? "#7f1d1d" : "#064e3b") : "#1e293b";
+    const statusCol = s.actionable ? (isSell ? "#fda4af" : "#34d399") : (!s.spread_ok ? "#fb7185" : "#94a3b8");
+    const statusTxt = s.actionable ? `${s.side} GO` : (!s.spread_ok ? "SPREAD HIGH" : "WAIT");
+    const p = s.pillars || {};
+    const l2 = (s.pyramid || {}).leg2 || {}, l3 = (s.pyramid || {}).leg3 || {};
+    return `
+      <div class="ex-card ${s.actionable ? "go" : ""}">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div style="display:flex;align-items:baseline;gap:10px">
+            <span style="font-size:20px;font-weight:900;color:#f8fafc">${s.coin}</span>
+            <span style="font-size:16px;font-weight:700;color:#38bdf8">${fPx(s.sym, s.entry)}</span>
+          </div>
+          <span style="background:${statusBg};color:${statusCol};padding:4px 10px;border-radius:6px;font-size:12px;font-weight:900">${statusTxt}</span>
+        </div>
+
+        <div class="ex-dots">
+          <span class="ex-dot ${p.trend && p.slope15m ? "on" : ""}"><i></i>TREND</span>
+          <span class="ex-dot ${p.heatmap ? "on" : ""}"><i></i>HEAT ${s.bid_pct.toFixed(0)}%B</span>
+          <span class="ex-dot ${p.orderflow ? "on" : ""}"><i></i>FLOW ${s.fp_delta_pct >= 0 ? "+" : ""}${s.fp_delta_pct.toFixed(0)}%</span>
+          <span class="ex-dot ${s.spread_ok ? "on" : ""}"><i></i>SPREAD</span>
+        </div>
+
+        <div class="ex-nums">
+          <div class="ex-box"><small>LOT</small><b>${s.base_lot}</b></div>
+          <div class="ex-box"><small>ENTRY</small><b>${fPx(s.sym, s.entry)}</b></div>
+          <div class="ex-box"><small>SL (${s.sl_pct}%)</small><b style="color:#fb7185">${fPx(s.sym, s.sl)}</b></div>
+          <div class="ex-box"><small>TP</small><b style="color:#34d399">${fPx(s.sym, s.tp)}</b></div>
+        </div>
+
+        <div class="ex-steps">
+          <div class="ex-step">
+            <b style="color:#e2e8f0">L1 · ${s.base_lot}</b>
+            ₹${s.est_risk_inr} risk
+          </div>
+          <div class="ex-step">
+            <b style="color:#fde047">L2 @ ${fPx(s.sym, l2.trigger_px)}</b>
+            SL→${fPx(s.sym, l2.move_leg1_sl)} · <span style="color:#34d399">₹0</span>
+          </div>
+          <div class="ex-step">
+            <b style="color:#34d399">L3 @ ${fPx(s.sym, l3.trigger_px)}</b>
+            SL→${fPx(s.sym, l3.move_leg1_sl)} · +₹${l3.locked_profit_inr}
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+          <button data-ex-copy="${idx}" style="background:#1e293b;color:#e2e8f0;border:none;padding:8px;border-radius:6px;cursor:pointer;font-weight:800;font-size:12px">COPY</button>
+          <button data-ex-track="${idx}" style="background:#059669;color:#ffffff;border:none;padding:8px;border-radius:6px;cursor:pointer;font-weight:800;font-size:12px">+ TRACK</button>
+          <button data-ex-chart="${s.sym}" style="background:#0f172a;color:#38bdf8;border:1px solid #1e3a8a;padding:8px;border-radius:6px;cursor:pointer;font-weight:800;font-size:12px">CHART</button>
+        </div>
+      </div>`;
+  }).join("");
+
+  const posRows = (d.positions || []).map(p => {
+    const isFire = p.pyramid_ready_leg > 0;
+    const pnlCol = p.pnl_inr >= 0 ? "#34d399" : "#fb7185";
+    const shortAct = p.pyramid_ready_leg === 2
+      ? `MOVE SL → ${fPx(p.sym, p.be1)} · ADD L2 (${p.base_lot})`
+      : (p.pyramid_ready_leg === 3
+        ? `MOVE SL1 → ${fPx(p.sym, p.lock1)} · ADD L3 (${p.base_lot})`
+        : `HOLD · L${Math.min(3, p.leg + 1)} @ ${fPx(p.sym, p.leg === 1 ? p.trig2 : p.trig3)}`);
+    return `
+      <div class="ex-card ${isFire ? "go" : ""}" style="margin-bottom:10px;padding:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div style="font-size:15px;font-weight:900;color:#f8fafc">
+            ${p.sym.replace("USDT","")} <span style="color:${p.side === "SELL" ? "#fb7185" : "#34d399"}">${p.side}</span> · L${p.leg}/3 (${p.total_lot}) · ${fPx(p.sym, p.cur_px)}
+          </div>
+          <div style="font-size:16px;font-weight:900;color:${pnlCol}">${p.pnl_inr >= 0 ? "+" : ""}₹${p.pnl_inr} (${p.r_mult >= 0 ? "+" : ""}${p.r_mult}R)</div>
+        </div>
+        <div class="ex-act ${isFire ? "fire" : "hold"}">${shortAct}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:12px;color:#64748b">
+          <span>SL <b style="color:#fb7185">${fPx(p.sym, p.sl_cur)}</b> · TP <b style="color:#34d399">${fPx(p.sym, p.tp_final)}</b></span>
+          <div style="display:flex;gap:6px">
+            ${p.leg < 3 ? `<button data-ex-adv="${p.id}" data-ex-px="${p.cur_px}" data-ex-sl="${p.leg === 1 ? p.be1 : p.be2}" style="background:#eab308;color:#000;border:none;padding:5px 10px;border-radius:5px;cursor:pointer;font-weight:900">+ L${p.leg + 1}</button>` : ""}
+            <button data-ex-del="${p.id}" style="background:#3f1d2b;color:#fda4af;border:none;padding:5px 10px;border-radius:5px;cursor:pointer;font-weight:800">✕</button>
+          </div>
+        </div>
+      </div>`;
+  }).join("");
+
+  exnessView.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <div style="font-size:15px;font-weight:900;color:#fde047">EXNESS · BTC &amp; ETH</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span style="font-size:11px;color:#64748b">₹</span>
+        <input id="exRiskIn" type="number" value="${EX.riskInr}" title="Risk INR" style="width:66px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:4px 6px;font-weight:700">
+        <button id="exRefBtn" style="background:#1e293b;color:#f8fafc;border:none;padding:5px 10px;border-radius:5px;cursor:pointer;font-weight:800">↻</button>
+      </div>
+    </div>
+    <div class="ex-grid">${sigCards}</div>
+    ${posRows}
+  `;
+
+  document.getElementById("exRefBtn")?.addEventListener("click", () => fetchExnessBot(true));
+  document.getElementById("exRiskIn")?.addEventListener("change", e => {
+    const v = parseFloat(e.target.value);
+    if (isFinite(v) && v >= 100) { EX.riskInr = v; fetchExnessBot(true); }
+  });
+  exnessView.querySelectorAll("[data-ex-copy]").forEach(btn => btn.addEventListener("click", () => {
+    const s = (d.signals || [])[Number(btn.dataset.exCopy)];
+    if (!s) return;
+    const txt = `${s.side} ${s.coin} ${s.base_lot} | E ${fPx(s.sym, s.entry)} | SL ${fPx(s.sym, s.sl)} | TP ${fPx(s.sym, s.tp)} | L2 @ ${fPx(s.sym, s.pyramid.leg2.trigger_px)} (SL→${fPx(s.sym, s.pyramid.leg2.move_leg1_sl)})`;
+    navigator.clipboard?.writeText(txt);
+    btn.textContent = "✓"; setTimeout(() => btn.textContent = "COPY", 1000);
+  }));
+  exnessView.querySelectorAll("[data-ex-track]").forEach(btn => btn.addEventListener("click", async () => {
+    const s = (d.signals || [])[Number(btn.dataset.exTrack)];
+    if (!s || s.side === "WAIT") return;
+    await jget(`${API_BASE}/api/exness-bot/enter?sym=${s.sym}&side=${s.side}&entry=${s.entry}&sl=${s.sl}&tp=${s.tp}&lot=${s.base_lot}`, { method: "POST" }, 4000);
+    fetchExnessBot(true);
+  }));
+  exnessView.querySelectorAll("[data-ex-chart]").forEach(btn => btn.addEventListener("click", () => {
+    S.sym = btn.dataset.exChart; S.mode = "combo";
+    document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("active", b.dataset.mode === "combo"));
+    document.querySelectorAll("#coinSeg button").forEach(b => b.classList.toggle("active", b.dataset.sym === S.sym));
+    exnessView.classList.remove("open"); scannerView.classList.remove("open"); canvas.style.display = "block";
+    savePrefs(); syncTargetInputs(); reloadFeed();
+  }));
+  exnessView.querySelectorAll("[data-ex-adv]").forEach(btn => btn.addEventListener("click", async () => {
+    await jget(`${API_BASE}/api/exness-bot/advance/${btn.dataset.exAdv}?fill_px=${btn.dataset.exPx}&new_sl=${btn.dataset.exSl}`, { method: "POST" }, 4000);
+    fetchExnessBot(true);
+  }));
+  exnessView.querySelectorAll("[data-ex-del]").forEach(btn => btn.addEventListener("click", async () => {
+    await jget(`${API_BASE}/api/exness-bot/positions/${btn.dataset.exDel}`, { method: "DELETE" }, 4000);
+    fetchExnessBot(true);
+  }));
+}
+setInterval(() => { if (S.mode === "exness") fetchExnessBot(false); }, 10000);
+
+const PREFS_KEY = "orderflow_pro_prefs_v1";
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      mode: S.mode, sym: S.sym, tf: S.tf, wallFilter: S.wallFilter,
+      showWhales: S.showWhales, targetsByCoin: S.targetsByCoin, risk: SC.risk,
+    }));
+  } catch (_) {}
+}
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "null");
+    if (!p || typeof p !== "object") return;
+    if (p.sym && SYM_MAP[p.sym]) S.sym = p.sym;
+    if (p.tf && TF_MS[p.tf]) S.tf = p.tf;
+    if (p.mode && ["footprint", "heatmap", "combo", "scanner", "exness"].includes(p.mode)) S.mode = p.mode;
+    if (p.wallFilter && ["both", "buy", "sell"].includes(p.wallFilter)) S.wallFilter = p.wallFilter;
+    if (typeof p.showWhales === "boolean") S.showWhales = p.showWhales;
+    if (p.targetsByCoin && typeof p.targetsByCoin === "object") S.targetsByCoin = p.targetsByCoin;
+    if (isFinite(p.risk) && p.risk >= 1) SC.risk = p.risk;
+  } catch (_) {}
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("active", b.dataset.mode === S.mode));
+  document.querySelectorAll("#wallSeg button").forEach(b => b.classList.toggle("active", b.dataset.wall === S.wallFilter));
+  document.querySelectorAll("#coinSeg button").forEach(b => b.classList.toggle("active", b.dataset.sym === S.sym));
+  document.querySelectorAll("#tfSeg button").forEach(b => b.classList.toggle("active", b.dataset.tf === S.tf));
+  const wBtn = document.getElementById("btnWhales");
+  if (wBtn) wBtn.classList.toggle("active", S.showWhales);
+  const isSc = S.mode === "scanner", isEx = S.mode === "exness";
+  scannerView.classList.toggle("open", isSc);
+  exnessView.classList.toggle("open", isEx);
+  canvas.style.display = (isSc || isEx) ? "none" : "block";
+  if (isEx) fetchExnessBot(true);
+  syncTargetInputs();
+}
+
+document.querySelectorAll("#modeSeg button").forEach(btn => btn.addEventListener("click", () => {
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  S.mode = btn.dataset.mode;
+  savePrefs();
+  const isSc = S.mode === "scanner", isEx = S.mode === "exness";
+  scannerView.classList.toggle("open", isSc);
+  exnessView.classList.toggle("open", isEx);
+  canvas.style.display = (isSc || isEx) ? "none" : "block";
+  if (isSc) {
+    renderScannerUI();
+    fetchScanner(false);
+  } else if (isEx) {
+    renderExnessUI();
+    fetchExnessBot(true);
+  } else {
+    resetView();
+  }
+}));
+document.querySelectorAll("#wallSeg button").forEach(btn => btn.addEventListener("click", () => {
+  document.querySelectorAll("#wallSeg button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  S.wallFilter = btn.dataset.wall;
+  S.heatTexKey = "";
+  savePrefs();
+  scheduleRender();
+}));
+document.querySelectorAll("#coinSeg button").forEach(btn => btn.addEventListener("click", () => {
+  if (S.sym === btn.dataset.sym) return;
+  document.querySelectorAll("#coinSeg button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  S.sym = btn.dataset.sym;
+  savePrefs();
+  syncTargetInputs();
+  reloadFeed();
+}));
+document.querySelectorAll("#tfSeg button").forEach(btn => btn.addEventListener("click", () => {
+  if (S.tf === btn.dataset.tf) return;
+  document.querySelectorAll("#tfSeg button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  S.tf = btn.dataset.tf;
+  savePrefs();
+  reloadFeed();
+}));
+
+window.addEventListener("resize", scheduleRender);
+loadPrefs();
+reloadFeed();
+fetchScanner(false);
+setInterval(() => syncRealOrderflow(S.reqGen, false), 6000);
+setInterval(() => fetchKlines(S.reqGen), 30000);
+setInterval(() => fetchScanner(false), 20000);
+setInterval(scheduleRender, 1000);
+</script>
+</body>
+</html>

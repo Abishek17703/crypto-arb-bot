@@ -3,6 +3,9 @@ name: KISS Tokyo Build & Deploy
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'orderflow_pro/**'
+      - '.github/workflows/deploy-orderflow.yml'
   workflow_dispatch:
 
 permissions:
