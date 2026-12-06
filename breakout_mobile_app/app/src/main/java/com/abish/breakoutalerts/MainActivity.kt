@@ -2,14 +2,17 @@ package com.abish.breakoutalerts
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -39,9 +42,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setCallerName(name: String) {
+            val clean = if (name in listOf("Appa", "Amma", "Akka")) name else "Appa"
+            getSharedPreferences(AlertForegroundService.PREFS, Context.MODE_PRIVATE)
+                .edit().putString(AlertForegroundService.KEY_CALLER, clean).apply()
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, "Caller set to $clean", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun getCallerName(): String {
+            return getSharedPreferences(AlertForegroundService.PREFS, Context.MODE_PRIVATE)
+                .getString(AlertForegroundService.KEY_CALLER, "Appa") ?: "Appa"
+        }
+
+        @JavascriptInterface
         fun testAlert() {
             val i = Intent(this@MainActivity, AlertForegroundService::class.java).apply {
-                action = AlertForegroundService.ACTION_TEST_ALERT
+                action = AlertForegroundService.ACTION_TEST_CALL
             }
             ContextCompat.startForegroundService(this@MainActivity, i)
         }
@@ -57,6 +76,18 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!nm.canUseFullScreenIntent()) {
+                try {
+                    val i = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(i)
+                } catch (_: Exception) {}
+            }
         }
 
         ContextCompat.startForegroundService(this, Intent(this, AlertForegroundService::class.java))

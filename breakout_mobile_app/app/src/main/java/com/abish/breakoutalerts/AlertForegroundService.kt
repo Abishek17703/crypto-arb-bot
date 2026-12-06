@@ -8,9 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.net.Uri
-import android.os.Build
+import android.media.RingtoneManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
@@ -24,15 +22,20 @@ class AlertForegroundService : Service() {
 
     companion object {
         const val CH_STATUS = "breakout_status_ch"
-        const val CH_ALERTS = "breakout_trade_alerts_v1"
-        const val ACTION_TEST_ALERT = "com.abish.breakoutalerts.TEST_ALERT"
+        const val CH_CALL_ALERTS = "breakout_caller_alerts_v2"
+        const val ACTION_TEST_CALL = "com.abish.breakoutalerts.TEST_CALL"
+        const val ACTION_DECLINE_REDIAL = "com.abish.breakoutalerts.DECLINE_REDIAL"
         const val FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json"
-        private const val PREFS = "bk_alert_prefs"
-        private const val KEY_LAST_ID = "last_alert_id"
+        const val PREFS = "bk_alert_prefs"
+        const val KEY_LAST_ID = "last_alert_id"
+        const val KEY_CALLER = "caller_name"
+        private const val REDIAL_DELAY_SEC = 10L
+        private const val MAX_REDIALS = 3
     }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var pollTask: ScheduledFuture<*>? = null
+    private var redialTask: ScheduledFuture<*>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -42,26 +45,38 @@ class AlertForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_TEST_ALERT) {
-            fireTradeAlert(
-                "TEST ALERT: Breakout Scanner Active",
-                "Push alerts + custom chime working 24/7!",
-                999
-            )
+        when (intent?.action) {
+            ACTION_TEST_CALL -> {
+                val caller = getSavedCaller()
+                launchIncomingCall(caller, 999, 0)
+            }
+            ACTION_DECLINE_REDIAL -> {
+                val caller = intent.getStringExtra(IncomingCallActivity.EXTRA_CALLER) ?: getSavedCaller()
+                val count = intent.getIntExtra(IncomingCallActivity.EXTRA_REDIAL_COUNT, 1)
+                if (count <= MAX_REDIALS) {
+                    redialTask?.cancel(false)
+                    redialTask = scheduler.schedule({
+                        launchIncomingCall(caller, 950 + count, count)
+                    }, REDIAL_DELAY_SEC, TimeUnit.SECONDS)
+                }
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         pollTask?.cancel(true)
+        redialTask?.cancel(true)
         scheduler.shutdownNow()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun soundUri(): Uri =
-        Uri.parse("android.resource://$packageName/${R.raw.trade_alert}")
+    private fun getSavedCaller(): String {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_CALLER, "Appa") ?: "Appa"
+    }
 
     private fun ensureChannels() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -75,30 +90,30 @@ class AlertForegroundService : Service() {
         }
         nm.createNotificationChannel(statusCh)
 
+        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         val audioAttr = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
-        val alertCh = NotificationChannel(
-            CH_ALERTS,
-            "Breakout Trade Signals",
+        val callCh = NotificationChannel(
+            CH_CALL_ALERTS,
+            "Incoming Call Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Loud trade alerts at :28:45 pre-close and :30:06 confirmed close"
+            description = "Incoming call style alerts using your default caller ringtone"
             enableVibration(true)
-            vibrationPattern = longArrayOf(0, 300, 150, 300, 150, 500)
-            setSound(soundUri(), audioAttr)
+            vibrationPattern = longArrayOf(0, 900, 900)
+            setSound(ringUri, audioAttr)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
-        nm.createNotificationChannel(alertCh)
+        nm.createNotificationChannel(callCh)
     }
 
     private fun openAppIntent(): PendingIntent {
         val i = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getActivity(this, 0, i, flags)
+        return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun buildStatusNotif(sub: String): Notification {
@@ -111,30 +126,39 @@ class AlertForegroundService : Service() {
             .build()
     }
 
-    private fun playBackupChime() {
-        try {
-            val mp = MediaPlayer.create(this, R.raw.trade_alert)
-            mp?.setOnCompletionListener { it.release() }
-            mp?.start()
-        } catch (_: Exception) {}
-    }
-
-    private fun fireTradeAlert(title: String, body: String, notifId: Int) {
+    private fun launchIncomingCall(caller: String, notifId: Int, redialCount: Int) {
+        val callIntent = Intent(this, IncomingCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(IncomingCallActivity.EXTRA_CALLER, caller)
+            putExtra(IncomingCallActivity.EXTRA_NOTIF_ID, notifId)
+            putExtra(IncomingCallActivity.EXTRA_REDIAL_COUNT, redialCount)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            this,
+            notifId,
+            callIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val notif = NotificationCompat.Builder(this, CH_ALERTS)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val notif = NotificationCompat.Builder(this, CH_CALL_ALERTS)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(caller)
+            .setContentText("Incoming call")
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setSound(soundUri())
-            .setVibrate(longArrayOf(0, 300, 150, 300, 150, 500))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSound(ringUri)
             .setAutoCancel(true)
-            .setContentIntent(openAppIntent())
+            .setOngoing(false)
+            .setTimeoutAfter(35_000L)
+            .setFullScreenIntent(fullScreenPi, true)
+            .setContentIntent(fullScreenPi)
             .build()
         nm.notify(notifId, notif)
-        playBackupChime()
+        try {
+            startActivity(callIntent)
+        } catch (_: Exception) {}
     }
 
     private fun pollFeed() {
@@ -169,9 +193,7 @@ class AlertForegroundService : Service() {
             val prevId = prefs.getString(KEY_LAST_ID, "")
             if (evId != prevId) {
                 prefs.edit().putString(KEY_LAST_ID, evId).apply()
-                val title = ev.optString("title", "Breakout Setup Ready")
-                val body = ev.optString("body", "Open Breakout Alerts to copy values")
-                fireTradeAlert(title, body, (System.currentTimeMillis() % 100000).toInt() + 200)
+                launchIncomingCall(getSavedCaller(), (System.currentTimeMillis() % 100000).toInt() + 200, 0)
             }
         } catch (_: Exception) {}
     }

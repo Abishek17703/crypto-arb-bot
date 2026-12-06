@@ -31,10 +31,11 @@
   .tag.ok { background: #064e3b; color: #34d399; }
   .tag.skip { background: #7f1d1d; color: #fda4af; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 8px; }
-  .chip { background: #111827; border: 1px solid #1f2937; border-radius: 8px; padding: 9px 6px; text-align: center; cursor: pointer; active: scale(0.97); }
+  .chip { background: #111827; border: 1px solid #334155; border-radius: 9px; padding: 10px 6px; text-align: center; cursor: pointer; }
   .chip:active { background: #1e293b; transform: scale(0.97); }
-  .chip small { display: block; font-size: 10px; color: #64748b; font-weight: 700; margin-bottom: 2px; }
-  .chip b { font-size: 14px; color: #f8fafc; }
+  .chip small { display: block; font-size: 10px; color: #94a3b8; font-weight: 800; margin-bottom: 3px; }
+  .chip b { font-size: 15px; color: #f8fafc; display: block; }
+  .chip span { display: inline-block; margin-top: 3px; font-size: 9px; font-weight: 800; color: #60a5fa; letter-spacing: 0.4px; }
   .chip.sl b { color: #fb7185; }
   .chip.tp b { color: #34d399; }
   .copyall { width: 100%; padding: 10px; border-radius: 8px; border: none; background: #1e293b; color: #f8fafc; font-weight: 800; font-size: 12px; cursor: pointer; }
@@ -52,7 +53,8 @@
     <div class="sub" id="meta">Connecting to AWS Tokyo cloud...</div>
   </div>
   <div style="display:flex;gap:6px">
-    <button class="pill" id="btnSound">🔔 TEST</button>
+    <button class="pill" id="btnDemo">DEMO</button>
+    <button class="pill" id="btnSound">📞 TEST CALL</button>
     <button class="pill" id="btnRef">↻</button>
   </div>
 </div>
@@ -69,6 +71,13 @@
   </span>
 </div>
 
+<div class="bar" style="margin-top:-4px">
+  <span style="font-size:11px;color:#94a3b8;font-weight:800">CALLER:</span>
+  <button class="pill on" data-caller="Appa">Appa</button>
+  <button class="pill" data-caller="Amma">Amma</button>
+  <button class="pill" data-caller="Akka">Akka</button>
+</div>
+
 <div class="banner" id="banner">Waiting for cloud data...</div>
 <div id="content"></div>
 <div class="toast" id="toast">COPIED</div>
@@ -76,8 +85,18 @@
 <script>
 const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json";
 let RISK = Number(localStorage.getItem("bk_risk") || "15");
+let CALLER = (window.AndroidBridge && window.AndroidBridge.getCallerName)
+  ? window.AndroidBridge.getCallerName()
+  : (localStorage.getItem("bk_caller") || "Appa");
+let DEMO_ON = false;
 let LAST_DATA = null;
 let LAST_ALERT_ID = localStorage.getItem("bk_last_alert") || "";
+
+const DEMO_ORDERS = [
+  { coin: "WLD", side: "SHORT", entry_str: "0.2212", sl_str: "0.2359", tp_str: "0.2036", sl_pct: 6.64, tp_pct: 7.96, notional_15: 226, qty_15: 1022, vr: 2.1, dl_pct: -18.4, drift_pct: 0.2 },
+  { coin: "LINK", side: "SHORT", entry_str: "8.310", sl_str: "8.698", tp_str: "7.845", sl_pct: 4.66, tp_pct: 5.60, notional_15: 322, qty_15: 38.7, vr: 1.8, dl_pct: -12.1, drift_pct: -0.3 },
+  { coin: "BTC", side: "SHORT", entry_str: "48977.7", sl_str: "52199.6", tp_str: "45111.4", sl_pct: 6.58, tp_pct: 7.89, notional_15: 228, qty_15: 0.0047, vr: 2.4, dl_pct: -14.8, drift_pct: 0.4 },
+];
 
 function toast(msg) {
   const t = document.getElementById("toast");
@@ -134,12 +153,12 @@ function renderCard(o, isClosed) {
         ${driftTag}
       </div>
       <div class="grid">
-        <div class="chip" onclick="copyVal('${o.entry_str}','ENTRY')"><small>ENTRY</small><b>${o.entry_str}</b></div>
-        <div class="chip sl" onclick="copyVal('${o.sl_str}','SL')"><small>SL (${o.sl_pct}%)</small><b>${o.sl_str}</b></div>
-        <div class="chip tp" onclick="copyVal('${o.tp_str}','TP')"><small>TP (${o.tp_pct}%)</small><b>${o.tp_str}</b></div>
-        <div class="chip" onclick="copyVal('${usd}','SIZE $')"><small>SIZE USD</small><b>$${usd}</b></div>
-        <div class="chip" onclick="copyVal('${qty}','QTY')"><small>QTY</small><b>${qty}</b></div>
-        <div class="chip" onclick="copyVal('${o.coin}','COIN')"><small>VOL / DELTA</small><b>${o.vr}x · ${o.dl_pct}%</b></div>
+        <div class="chip" onclick="copyVal('${o.entry_str}','ENTRY')"><small>ENTRY</small><b>${o.entry_str}</b><span>COPY</span></div>
+        <div class="chip sl" onclick="copyVal('${o.sl_str}','SL')"><small>SL (${o.sl_pct}%)</small><b>${o.sl_str}</b><span>COPY SL</span></div>
+        <div class="chip tp" onclick="copyVal('${o.tp_str}','TP')"><small>TP (${o.tp_pct}%)</small><b>${o.tp_str}</b><span>COPY TP</span></div>
+        <div class="chip" onclick="copyVal('${usd}','SIZE $')"><small>SIZE USD</small><b>$${usd}</b><span>COPY USD</span></div>
+        <div class="chip" onclick="copyVal('${qty}','QTY')"><small>QTY</small><b>${qty}</b><span>COPY QTY</span></div>
+        <div class="chip" onclick="copyVal('${o.coin}','COIN')"><small>COIN · VOL</small><b>${o.coin} ${o.vr}x</b><span>COPY COIN</span></div>
       </div>
       <button class="copyall" onclick="copyVal('${fullTxt.replace(/'/g,"")}','TICKET')">COPY FULL TICKET (TAP ANY BOX TO COPY)</button>
     </div>`;
@@ -169,6 +188,10 @@ function render() {
   }
 
   let html = "";
+  if (DEMO_ON) {
+    html += `<div class="sec" style="color:#fde047">DEMO PREVIEW (TAP ANY INDIVIDUAL BOX TO COPY)</div>`;
+    html += DEMO_ORDERS.map(o => renderCard(o, true)).join("");
+  }
   if (cl.signal_active && (cl.orders || []).length) {
     html += `<div class="sec">CONFIRMED AT ${cl.bar_close_ist} (TAP ANY NUMBER TO COPY)</div>`;
     html += cl.orders.slice(0, 5).map(o => renderCard(o, true)).join("");
@@ -208,10 +231,25 @@ document.querySelectorAll("[data-risk]").forEach(b => {
     render();
   };
 });
+document.querySelectorAll("[data-caller]").forEach(b => {
+  b.classList.toggle("on", b.dataset.caller === CALLER);
+  b.onclick = () => {
+    CALLER = b.dataset.caller;
+    localStorage.setItem("bk_caller", CALLER);
+    document.querySelectorAll("[data-caller]").forEach(x => x.classList.toggle("on", x.dataset.caller === CALLER));
+    if (window.AndroidBridge && window.AndroidBridge.setCallerName) window.AndroidBridge.setCallerName(CALLER);
+    else toast(`CALLER: ${CALLER}`);
+  };
+});
+document.getElementById("btnDemo").onclick = () => {
+  DEMO_ON = !DEMO_ON;
+  document.getElementById("btnDemo").classList.toggle("on", DEMO_ON);
+  render();
+};
 document.getElementById("btnSound").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) {
     window.AndroidBridge.testAlert();
-    toast("PUSH + SOUND TEST SENT");
+    toast(`DIALING ${CALLER}...`);
   } else {
     playChime();
     toast("ALARM SOUND TESTED");
