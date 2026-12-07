@@ -79,7 +79,7 @@ jobs:
             --cache-control "no-store, no-cache, must-revalidate, max-age=0"
 
   deploy-cloud-scanner:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.modified, 'tokyo_engine/breakout_scanner_cloud.py') || contains(github.event.head_commit.added, 'tokyo_engine/breakout_scanner_cloud.py')) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(toJSON(github.event.commits), 'breakout_scanner_cloud.py') || contains(github.event.head_commit.message, 'scanner')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
