@@ -226,7 +226,10 @@ document.getElementById("tabUp").onclick = () => {
 document.getElementById("btnCall").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();
 };
-document.getElementById("btnRef").onclick = () => poll();
+document.getElementById("btnRef").onclick = () => {
+  document.getElementById("btnRef").textContent = "...";
+  location.replace(location.origin + location.pathname + "?v=" + Date.now());
+};
 
 poll();
 setInterval(poll, 15000);
