@@ -142,24 +142,51 @@ jobs:
         run: |
           INST_ID="i-046fed60c07b7a799"
           BUCKET="crypto-arb-bot-tokyo-bin-767579108352"
+          PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "Unknown")
+          echo "Initial SSM PingStatus: $PING"
+          if [ "$PING" != "Online" ]; then
+            echo "EC2 SSM offline (OOM/hang) -> rebooting $INST_ID..."
+            aws ec2 reboot-instances --instance-ids "$INST_ID"
+            for w in $(seq 1 30); do
+              sleep 5
+              PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "Unknown")
+              echo "Wait $w: $PING"
+              [ "$PING" = "Online" ] && break
+            done
+          fi
+          if [ "$PING" != "Online" ]; then
+            echo "Reboot still offline -> force stop & start $INST_ID..."
+            aws ec2 stop-instances --instance-ids "$INST_ID" --force
+            aws ec2 wait instance-stopped --instance-ids "$INST_ID"
+            aws ec2 start-instances --instance-ids "$INST_ID"
+            aws ec2 wait instance-running --instance-ids "$INST_ID"
+            for w in $(seq 1 30); do
+              sleep 5
+              PING=$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || echo "Unknown")
+              echo "Post-start wait $w: $PING"
+              [ "$PING" = "Online" ] && break
+            done
+          fi
           SSM_JSON=$(jq -nc --arg bucket "$BUCKET" '{commands:[
             "set -e",
+            "if ! swapon --show | grep -q /swapfile; then (sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048) && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && (grep -q /swapfile /etc/fstab || echo \"/swapfile none swap sw 0 0\" | sudo tee -a /etc/fstab >/dev/null); fi",
             "sudo mkdir -p /opt/breakout-scanner",
             ("sudo aws s3 cp s3://" + $bucket + "/scripts/breakout_scanner_cloud.py /opt/breakout-scanner/breakout_scanner_cloud.py --region ap-northeast-1"),
             "sudo chmod +x /opt/breakout-scanner/breakout_scanner_cloud.py",
             "sudo python3 -m py_compile /opt/breakout-scanner/breakout_scanner_cloud.py",
-            "sudo tee /etc/systemd/system/breakout-scanner.service >/dev/null <<EOF\n[Unit]\nDescription=24/7 Dual-EMA 42-Coin 1h Breakout Scanner\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=/usr/bin/python3 /opt/breakout-scanner/breakout_scanner_cloud.py\nRestart=always\nRestartSec=5\nWorkingDirectory=/opt/breakout-scanner\nEnvironment=PYTHONUNBUFFERED=1\n\n[Install]\nWantedBy=multi-user.target\nEOF",
+            "sudo tee /etc/systemd/system/breakout-scanner.service >/dev/null <<EOF\n[Unit]\nDescription=24/7 Dual-EMA 42-Coin 1h Breakout Scanner\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=/usr/bin/python3 /opt/breakout-scanner/breakout_scanner_cloud.py\nRestart=always\nRestartSec=5\nOOMScoreAdjust=-500\nWorkingDirectory=/opt/breakout-scanner\nEnvironment=PYTHONUNBUFFERED=1\n\n[Install]\nWantedBy=multi-user.target\nEOF",
             "sudo systemctl daemon-reload",
             "sudo systemctl enable breakout-scanner.service",
             "sudo systemctl restart breakout-scanner.service",
             "sleep 8",
             "sudo systemctl is-active breakout-scanner.service",
+            "free -h",
             "sudo journalctl -u breakout-scanner.service -n 8 --no-pager"
           ]}')
           CMD_ID=$(aws ssm send-command --instance-ids "$INST_ID" --document-name "AWS-RunShellScript" --parameters "$SSM_JSON" --query "Command.CommandId" --output text)
           echo "SSM CommandId: $CMD_ID"
           STATUS="Pending"
-          for i in $(seq 1 20); do
+          for i in $(seq 1 25); do
             sleep 3
             STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --query "Status" --output text 2>/dev/null || echo "Pending")
             echo "Poll $i: $STATUS"
@@ -167,13 +194,8 @@ jobs:
               Success|Failed|Cancelled|TimedOut) break ;;
             esac
           done
-          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --output json || true
-          if [ "$STATUS" != "Success" ]; then
-            aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].{State:State.Name,Type:InstanceType,Launch:LaunchTime}" --output json || true
-            aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --output json || true
-            aws ec2 get-console-output --instance-id "$INST_ID" --latest --output text | tail -n 30 || true
-            exit 1
-          fi
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --query "[StandardOutputContent,StandardErrorContent]" --output text || true
+          [ "$STATUS" = "Success" ]
 
   build-breakout-apk:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'apk') || contains(github.event.head_commit.message, 'v1.')) }}
