@@ -44,7 +44,7 @@ def fmt_px(p: float) -> str:
 
 
 def fetch_klines(sym: str):
-    lim = 400 if sym == "BTCUSDT" else 50
+    lim = 400 if sym == "BTCUSDT" else 100
     url = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1h&limit={lim}"
     req = urllib.request.Request(url, headers={"User-Agent": "BreakoutCloudScanner/1.0"})
     try:
@@ -57,12 +57,87 @@ def fetch_klines(sym: str):
     return sym, None
 
 
-def ema_last(vals, period: int) -> float:
+def ema_arr(vals, period: int):
     k = 2.0 / (period + 1.0)
-    e = vals[0]
+    out = [vals[0]]
     for v in vals[1:]:
-        e = v * k + e * (1.0 - k)
-    return e
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
+def ema_last(vals, period: int) -> float:
+    return ema_arr(vals, period)[-1]
+
+
+def track_active_slots(btc_ks, raw_map):
+    """Deterministically replay the last 72h to track still-open positions (TP/SL/48h)."""
+    idx_map = {s: {int(k[0]): i for i, k in enumerate(ks)} for s, ks in raw_map.items()}
+    btc_c = [float(x[4]) for x in btc_ks]
+    e48 = ema_arr(btc_c, 48)
+    e160 = ema_arr(btc_c, 160)
+    open_pos = []
+    open_before_closed = []
+    start_bi = max(165, len(btc_ks) - 72)
+
+    for bi in range(start_bi, len(btc_ks)):
+        t = int(btc_ks[bi][0])
+        is_live = (bi == len(btc_ks) - 1)
+        is_closed_bar = (bi == len(btc_ks) - 2)
+
+        still = []
+        for p in open_pos:
+            ks = raw_map.get(p["sym"])
+            idx = idx_map.get(p["sym"], {}).get(t)
+            if ks is None or idx is None:
+                still.append(p)
+                continue
+            hi, lo = float(ks[idx][2]), float(ks[idx][3])
+            held = (t - p["entry_t"]) // 3_600_000
+            hit_sl = (lo <= p["sl"]) if p["side"] == 1 else (hi >= p["sl"])
+            hit_tp = (hi >= p["tp"]) if p["side"] == 1 else (lo <= p["tp"])
+            if not (hit_sl or hit_tp or (not is_live and held >= 48)):
+                still.append(p)
+        open_pos = still
+
+        if is_closed_bar:
+            open_before_closed = list(open_pos)
+        if is_live:
+            break
+
+        px = btc_c[bi]
+        reg = 1 if (px > e48[bi] > e160[bi]) else (-1 if (px < e48[bi] < e160[bi]) else 0)
+        if reg == 0:
+            continue
+
+        cands = []
+        for s, ks in raw_map.items():
+            idx = idx_map[s].get(t)
+            if idx is None:
+                continue
+            ev = eval_bar(ks, idx)
+            if ev and ev["side"] == reg and ev["vr"] >= 1.2:
+                ev["sym"] = s
+                cands.append(ev)
+        if len(cands) < 3:
+            continue
+
+        held_syms = {p["sym"] for p in open_pos}
+        same_dir = sum(1 for p in open_pos if p["side"] == reg)
+        cands.sort(key=lambda x: (x["sl_pct"], -x["score"]))
+        for c in cands:
+            if c["sym"] in held_syms or same_dir >= 5 or len(open_pos) >= 12:
+                continue
+            ep, sp, sd = c["cl"], c["sl_pct"], c["side"]
+            sl = ep * (1.0 - sp) if sd == 1 else ep * (1.0 + sp)
+            tp = ep * (1.0 + sp * 1.2) if sd == 1 else ep * (1.0 - sp * 1.2)
+            open_pos.append({
+                "sym": c["sym"], "side": sd, "entry": ep,
+                "sl": sl, "tp": tp, "entry_t": t,
+            })
+            held_syms.add(c["sym"])
+            same_dir += 1
+
+    return open_before_closed, open_pos
 
 
 def eval_bar(ks, idx: int):
@@ -142,8 +217,9 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         return {"ok": False, "error": "BTC klines unavailable"}
 
     live_map = {s: float(ks[-1][4]) for s, ks in raw_map.items()}
+    open_before_closed, open_now = track_active_slots(btc_ks, raw_map)
 
-    def build_view(offset: int) -> dict:
+    def build_view(offset: int, active_pos: list) -> dict:
         btc_sub = btc_ks[:len(btc_ks) + offset + 1]
         btc_closes = [float(x[4]) for x in btc_sub]
         btc_px = btc_closes[-1]
@@ -176,7 +252,12 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         # Top-5 ranker: tightest stop-loss % (calm volatility-compression breakouts), tie-break by score
         aligned.sort(key=lambda x: (x["sl_pct"], -x["score"]))
         near.sort(key=lambda x: x[0])
-        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in aligned[:5]]
+
+        held_syms = {p["sym"] for p in active_pos}
+        same_dir_open = sum(1 for p in active_pos if p["side"] == need_side) if need_side != 0 else 0
+        slots_free = max(0, min(5 - same_dir_open, 12 - len(active_pos))) if need_side != 0 else 0
+        eligible = [r for r in aligned if r["sym"] not in held_syms]
+        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in eligible[:slots_free]]
         watchlist = [
             {
                 "coin": r["sym"].replace("USDT", ""),
@@ -198,7 +279,9 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             "bar_close_ms": bar_close_ms,
             "bar_close_ist": fmt_ist(bar_close_ms),
             "aligned_cnt": len(aligned),
-            "signal_active": (need_side != 0 and len(aligned) >= 3),
+            "slots_open": same_dir_open,
+            "slots_free": slots_free,
+            "signal_active": (need_side != 0 and len(aligned) >= 3 and len(orders) > 0),
             "orders": orders,
             "watchlist": watchlist,
         }
@@ -207,18 +290,18 @@ def scan_once(risk_usd: float = 15.0) -> dict:
     now_ms = now_sec * 1000
     sec_into_hr = now_sec % 3600
     secs_to_close = 3600 - sec_into_hr
-    closed = build_view(-2)
-    developing = build_view(-1)
+    closed = build_view(-2, open_before_closed)
+    developing = build_view(-1, open_now)
 
-    # Alert event logic for Android APK push notifications (deduplicated by unique id)
+    # Alert event logic for Android APK (silenced when 5/5 slots are full or >15m past close)
     alert_event = None
-    if closed["signal_active"]:
+    if closed["signal_active"] and sec_into_hr <= 900:
         coins_txt = ", ".join(o["coin"] for o in closed["orders"][:5])
         side_lbl = "SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG"
         alert_event = {
             "id": f"closed_{closed['bar_open_ms']}",
             "kind": "confirmed_close",
-            "title": f"EXECUTE NOW: {closed['aligned_cnt']}/42 {side_lbl}",
+            "title": f"EXECUTE NOW: {len(closed['orders'])} NEW {side_lbl}",
             "body": f"{closed['bar_close_ist']} | {coins_txt} (Risk $15 each)",
             "bar_open_ms": closed["bar_open_ms"],
             "bar_close_ist": closed["bar_close_ist"],
@@ -232,7 +315,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         alert_event = {
             "id": f"preclose_{developing['bar_open_ms']}",
             "kind": "preclose_1m",
-            "title": f"1-MIN WARNING: {developing['aligned_cnt']}/42 {side_lbl}",
+            "title": f"1-MIN WARNING: {len(developing['orders'])} NEW {side_lbl}",
             "body": f"Closes at {developing['bar_close_ist']} | {coins_txt}",
             "bar_open_ms": developing["bar_open_ms"],
             "bar_close_ist": developing["bar_close_ist"],
@@ -241,6 +324,15 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             "coins": [o["coin"] for o in developing["orders"][:5]],
         }
 
+    active_slots = [
+        {
+            "coin": (p["sym"].replace("USDT", "")[4:] if p["sym"].startswith("1000") else p["sym"].replace("USDT", "")),
+            "side": "LONG" if p["side"] == 1 else "SHORT",
+            "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
+        }
+        for p in open_now
+    ]
+
     return {
         "ok": True,
         "host": "AWS Tokyo EC2 (24/7 Cloud)",
@@ -248,6 +340,11 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         "updated_ist": fmt_ist(now_ms),
         "secs_to_close": secs_to_close,
         "coins_scanned": len(raw_map),
+        "active_slots": active_slots,
+        "slots_full": (
+            sum(1 for p in open_now if p["side"] == 1) >= 5
+            or sum(1 for p in open_now if p["side"] == -1) >= 5
+        ),
         "closed": closed,
         "developing": developing,
         "alert_event": alert_event,

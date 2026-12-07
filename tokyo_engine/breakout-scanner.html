@@ -184,6 +184,8 @@ function render() {
   if (TAB === "live") {
     if (liveOrders.length) {
       html = liveOrders.map(o => renderCard(o, true)).join("");
+    } else if (d.slots_full) {
+      html = `<div class="empty"><b>5/5 slots active</b>Calls paused until a trade closes</div>`;
     } else {
       html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
     }
