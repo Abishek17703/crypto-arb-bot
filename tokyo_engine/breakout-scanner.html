@@ -10,25 +10,17 @@
   body { margin: 0; background: #0e1012; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 18px 16px 56px; -webkit-font-smoothing: antialiased; }
   .num { font-variant-numeric: tabular-nums; }
 
-  /* Header */
-  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-  .brand { display: flex; align-items: center; gap: 8px; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   .title { font-size: 20px; font-weight: 600; color: #ffffff; letter-spacing: -0.3px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
-  .actions { display: flex; gap: 12px; align-items: center; }
-  .ghost { border: none; background: transparent; color: #9ca3af; font-size: 13px; font-weight: 500; padding: 6px 4px; cursor: pointer; }
+  .actions { display: flex; gap: 14px; align-items: center; }
+  .ghost { border: none; background: transparent; color: #9ca3af; font-size: 13px; font-weight: 500; padding: 6px 2px; cursor: pointer; }
   .ghost:active { color: #ffffff; }
 
-  /* Subtle status + risk row */
   .meta-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; font-size: 12px; color: #8b929e; }
   .reg-sh { color: #f87171; font-weight: 600; }
   .reg-lg { color: #4ade80; font-weight: 600; }
   .reg-ch { color: #9ca3af; font-weight: 500; }
-  .risks { display: flex; gap: 4px; }
-  .risks button { border: none; background: transparent; color: #6b7280; font-size: 12px; font-weight: 500; padding: 4px 7px; border-radius: 6px; cursor: pointer; }
-  .risks button.on { background: #1e2228; color: #ffffff; }
 
-  /* Minimal underline tabs */
   .tabs { display: flex; gap: 24px; border-bottom: 1px solid #1f2329; margin-bottom: 18px; }
   .tabs button { border: none; background: transparent; color: #6b7280; font-size: 14px; font-weight: 500; padding: 0 2px 10px; cursor: pointer; position: relative; }
   .tabs button.on { color: #ffffff; font-weight: 600; }
@@ -36,32 +28,27 @@
   .tabs span { font-size: 12px; color: #6b7280; margin-left: 4px; }
   .tabs button.on span { color: #93c5fd; }
 
-  /* Clean minimal cards */
   .card { background: #16191d; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
-  .chead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  .chead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
   .coin-wrap { display: flex; align-items: baseline; gap: 8px; }
   .coin { font-size: 17px; font-weight: 600; color: #ffffff; letter-spacing: -0.2px; }
+  .entry-px { font-size: 13px; font-weight: 500; color: #9ca3af; cursor: pointer; }
+  .entry-px.copied { color: #4ade80; }
   .side-sh { font-size: 11px; font-weight: 600; color: #f87171; letter-spacing: 0.4px; }
   .side-lg { font-size: 11px; font-weight: 600; color: #4ade80; letter-spacing: 0.4px; }
   .drift { font-size: 11px; color: #6b7280; }
   .drift.ok { color: #4ade80; }
   .drift.skip { color: #f87171; }
 
-  /* Spacious 2x2 tap-to-copy tiles */
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .tile { background: #1d2127; border: 1px solid transparent; border-radius: 10px; padding: 11px 12px; text-align: left; cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.08s; }
+  .tile { background: #1d2127; border: 1px solid transparent; border-radius: 10px; padding: 12px; text-align: left; cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.08s; }
   .tile:active { transform: scale(0.98); background: #232830; }
   .tile.copied { background: #12261a; border-color: #22c55e; }
   .tile .lbl { font-size: 11px; color: #7b8390; margin-bottom: 3px; }
-  .tile .val { font-size: 16px; font-weight: 600; color: #ffffff; }
+  .tile .val { font-size: 16px; font-weight: 600; color: #ffffff; display: flex; align-items: center; gap: 5px; }
   .tile.sl .val { color: #f87171; }
   .tile.tp .val { color: #4ade80; }
   .tile.copied .val { color: #4ade80; }
-
-  .cfoot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px solid #1f2329; font-size: 12px; color: #7b8390; }
-  .cfoot button { border: none; background: transparent; color: #7b8390; font-size: 12px; padding: 2px 0; cursor: pointer; }
-  .cfoot button.link { color: #60a5fa; font-weight: 500; }
-  .cfoot button.copied { color: #4ade80; font-weight: 600; }
 
   .empty { padding: 48px 16px; text-align: center; color: #6b7280; font-size: 13px; }
   .empty b { display: block; color: #d1d5db; font-size: 15px; font-weight: 500; margin-bottom: 6px; }
@@ -73,10 +60,7 @@
 </head>
 <body>
 <div class="top">
-  <div class="brand">
-    <span class="title">Breakout</span>
-    <span class="dot"></span>
-  </div>
+  <div class="title">Breakout</div>
   <div class="actions">
     <button class="ghost" id="btnCall">Test Call</button>
     <button class="ghost" id="btnRef">Refresh</button>
@@ -84,24 +68,20 @@
 </div>
 
 <div class="meta-row">
-  <div class="num"><span id="regTxt" class="reg-ch">Standby</span> · <span id="btcTxt">BTC --</span> · <span id="cdTxt">--</span></div>
-  <div class="risks" id="riskSeg">
-    <button data-risk="15" class="on">$15</button>
-    <button data-risk="25">$25</button>
-    <button data-risk="50">$50</button>
-  </div>
+  <div class="num"><span id="regTxt" class="reg-ch">Standby</span> · <span id="btcTxt">BTC --</span></div>
+  <div class="num" id="cdTxt">--</div>
 </div>
 
 <div class="tabs">
-  <button id="tabLive" class="on">Live <span id="cntLive">0</span></button>
-  <button id="tabUp">Upcoming <span id="cntUp">0</span></button>
+  <button id="tabLive" class="on">Live <span id="cntLive"></span></button>
+  <button id="tabUp">Upcoming <span id="cntUp"></span></button>
 </div>
 
 <div id="content"></div>
 
 <script>
 const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json";
-let RISK = Number(localStorage.getItem("bk_risk") || "15");
+const CHECK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 let TAB = "live";
 let LAST_DATA = null;
 
@@ -117,22 +97,22 @@ function copyTile(el, val, lbl) {
   doCopy(val, lbl);
   const valEl = el.querySelector(".val");
   if (!valEl) return;
-  if (!el.dataset.orig) el.dataset.orig = valEl.textContent;
+  if (!el.dataset.orig) el.dataset.orig = valEl.innerHTML;
   el.classList.add("copied");
-  valEl.textContent = "Copied ✓";
+  valEl.innerHTML = `${CHECK_SVG}<span>Copied</span>`;
   clearTimeout(el._t);
   el._t = setTimeout(() => {
     el.classList.remove("copied");
-    valEl.textContent = el.dataset.orig;
+    valEl.innerHTML = el.dataset.orig;
     delete el.dataset.orig;
   }, 1000);
 }
 
-function copyInline(el, val, lbl) {
-  doCopy(val, lbl);
+function copyEntry(el, val) {
+  doCopy(val, "Entry");
   if (!el.dataset.orig) el.dataset.orig = el.textContent;
   el.classList.add("copied");
-  el.textContent = "Copied ✓";
+  el.textContent = "Copied";
   clearTimeout(el._t);
   el._t = setTimeout(() => {
     el.classList.remove("copied");
@@ -148,20 +128,19 @@ function fmtQty(q) {
 }
 
 function renderCard(o, isClosed) {
-  const mult = RISK / 15.0;
-  const usd = Math.round(o.notional_15 * mult);
-  const qty = fmtQty(o.qty_15 * mult);
+  const usd = Math.round(o.notional_15);
+  const qty = fmtQty(o.qty_15);
   const isSh = o.side === "SHORT";
   const skip = Math.abs(o.drift_pct) > 1.5;
   const rightMeta = isClosed
     ? `<span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
     : `<span class="drift">Wait :30</span>`;
-  const fullTxt = `${o.side} ${o.coin} | Entry ${o.entry_str} | SL ${o.sl_str} | TP ${o.tp_str} | Size $${usd} | Qty ${qty}`;
   return `
     <div class="card">
       <div class="chead">
         <div class="coin-wrap">
           <span class="coin">${o.coin}</span>
+          <span class="entry-px num" onclick="copyEntry(this,'${o.entry_str}')">${o.entry_str}</span>
           <span class="${isSh ? "side-sh" : "side-lg"}">${o.side}</span>
         </div>
         ${rightMeta}
@@ -180,10 +159,6 @@ function renderCard(o, isClosed) {
           <div class="lbl">Take Profit</div><div class="val num">${o.tp_str}</div>
         </button>
       </div>
-      <div class="cfoot">
-        <button class="num" onclick="copyInline(this,'${o.entry_str}','Entry')">Entry ${o.entry_str}</button>
-        <button class="link" onclick="copyInline(this,'${fullTxt.replace(/'/g,"")}','Ticket')">Copy All</button>
-      </div>
     </div>`;
 }
 
@@ -196,7 +171,7 @@ function render() {
   else if (dv.regime === "LONG_ONLY") { rt.textContent = "Long"; rt.className = "reg-lg"; }
   else { rt.textContent = "Standby"; rt.className = "reg-ch"; }
   document.getElementById("btcTxt").textContent = `BTC ${dv.btc_px ? Math.round(dv.btc_px).toLocaleString() : "--"}`;
-  document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m`;
+  document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m to close`;
 
   const liveOrders = (cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, 5) : [];
   const upOrders = Array.isArray(dv.orders) ? dv.orders.slice(0, 5) : [];
@@ -248,15 +223,6 @@ document.getElementById("tabUp").onclick = () => {
   document.getElementById("tabLive").classList.remove("on");
   render();
 };
-document.querySelectorAll("#riskSeg button").forEach(b => {
-  b.classList.toggle("on", Number(b.dataset.risk) === RISK);
-  b.onclick = () => {
-    RISK = Number(b.dataset.risk);
-    localStorage.setItem("bk_risk", String(RISK));
-    document.querySelectorAll("#riskSeg button").forEach(x => x.classList.toggle("on", Number(x.dataset.risk) === RISK));
-    render();
-  };
-});
 document.getElementById("btnCall").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();
 };
