@@ -167,8 +167,13 @@ jobs:
               Success|Failed|Cancelled|TimedOut) break ;;
             esac
           done
-          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --query "[StandardOutputContent,StandardErrorContent]" --output text || true
-          [ "$STATUS" = "Success" ]
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --output json || true
+          if [ "$STATUS" != "Success" ]; then
+            aws ec2 describe-instances --instance-ids "$INST_ID" --query "Reservations[0].Instances[0].{State:State.Name,Type:InstanceType,Launch:LaunchTime}" --output json || true
+            aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INST_ID" --output json || true
+            aws ec2 get-console-output --instance-id "$INST_ID" --latest --output text | tail -n 30 || true
+            exit 1
+          fi
 
   build-breakout-apk:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'apk') || contains(github.event.head_commit.message, 'v1.')) }}
