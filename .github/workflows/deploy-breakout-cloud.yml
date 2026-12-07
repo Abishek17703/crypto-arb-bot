@@ -9,12 +9,60 @@ on:
       - 'breakout_mobile_app/**'
       - '.github/workflows/deploy-breakout-cloud.yml'
   workflow_dispatch:
+    inputs:
+      send_sample_call:
+        description: 'Send a live sample cloud signal call to phone (20s)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  send-sample-call:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-1
+
+      - name: Push Live Sample Signal Event to S3 (25s Window)
+        run: |
+          BUCKET="crypto-arb-bot-tokyo-bin-767579108352"
+          aws s3 cp "s3://$BUCKET/breakout-scanner-live.json" /tmp/live.json --region ap-northeast-1
+          python3 - <<'PY'
+          import json, time
+          d = json.load(open("/tmp/live.json"))
+          ts = int(time.time())
+          d["alert_event"] = {
+              "id": f"sample_{ts}",
+              "kind": "confirmed_close",
+              "title": "EXECUTE NOW: 5/42 SHORT (SAMPLE)",
+              "body": "Sample Cloud Signal | WLD, LINK, BTC (Risk $15 each)",
+              "bar_open_ms": ts * 1000,
+              "bar_close_ist": "SAMPLE TEST",
+              "regime": "SHORT_ONLY",
+              "aligned_cnt": 5,
+              "coins": ["WLD", "LINK", "BTC"],
+          }
+          json.dump(d, open("/tmp/sample.json", "w"), separators=(",", ":"))
+          print("SAMPLE_ID:", d["alert_event"]["id"])
+          PY
+          for i in 1 2 3 4 5 6 7; do
+            aws s3 cp /tmp/sample.json "s3://$BUCKET/breakout-scanner-live.json" \
+              --region ap-northeast-1 \
+              --content-type "application/json" \
+              --cache-control "no-store, no-cache, must-revalidate, max-age=0" \
+              --quiet
+            sleep 3
+          done
+
   deploy-cloud-scanner:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +154,7 @@ jobs:
           [ "$STATUS" = "Success" ]
 
   build-breakout-apk:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
