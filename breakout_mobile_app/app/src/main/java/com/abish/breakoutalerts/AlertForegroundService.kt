@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -22,7 +24,7 @@ class AlertForegroundService : Service() {
 
     companion object {
         const val CH_STATUS = "breakout_status_ch"
-        const val CH_CALL_ALERTS = "breakout_caller_alerts_v3"
+        const val CH_CALL_ALERTS = "breakout_caller_alerts_v4"
         const val ACTION_TEST_CALL = "com.abish.breakoutalerts.TEST_CALL"
         const val ACTION_DECLINE_REDIAL = "com.abish.breakoutalerts.DECLINE_REDIAL"
         const val ACTION_CANCEL_REDIAL = "com.abish.breakoutalerts.CANCEL_REDIAL"
@@ -37,12 +39,20 @@ class AlertForegroundService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var pollTask: ScheduledFuture<*>? = null
     private var redialTask: ScheduledFuture<*>? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
-        startForeground(101, buildStatusNotif("Watching 42 coins · 24/7 Cloud"))
-        pollTask = scheduler.scheduleWithFixedDelay({ pollFeed() }, 2, 15, TimeUnit.SECONDS)
+        startForeground(101, buildStatusNotif("Watching 42 pairs · 24/7 Cloud"))
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Breakout::PollLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+        pollTask = scheduler.scheduleWithFixedDelay({ pollFeed() }, 2, 12, TimeUnit.SECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -71,6 +81,9 @@ class AlertForegroundService : Service() {
     override fun onDestroy() {
         pollTask?.cancel(true)
         redialTask?.cancel(true)
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Exception) {}
         scheduler.shutdownNow()
         super.onDestroy()
     }
@@ -101,15 +114,23 @@ class AlertForegroundService : Service() {
         }
         nm.createNotificationChannel(statusCh)
 
+        // MUST be non-silent IMPORTANCE_HIGH with real ringtone so Android 12-15 fires FullScreenIntent on lockscreen!
+        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val audioAttr = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         val callCh = NotificationChannel(
             CH_CALL_ALERTS,
             "Incoming Call Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Full-screen incoming call wake alerts"
-            setSound(null, null)
-            enableVibration(false)
+            description = "Full-screen incoming call wake alerts on lockscreen"
+            setSound(ringUri, audioAttr)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 900, 900)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
         }
         nm.createNotificationChannel(callCh)
     }
@@ -131,7 +152,21 @@ class AlertForegroundService : Service() {
             .build()
     }
 
+    @Suppress("DEPRECATION")
+    private fun wakeScreenBriefly() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "Breakout::ScreenWake"
+            )
+            wl.acquire(6_000L)
+        } catch (_: Exception) {}
+    }
+
     private fun launchIncomingCall(caller: String, notifId: Int, redialCount: Int) {
+        wakeScreenBriefly()
+
         val callIntent = Intent(this, IncomingCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(IncomingCallActivity.EXTRA_CALLER, caller)
@@ -149,6 +184,7 @@ class AlertForegroundService : Service() {
             } catch (_: Exception) {}
         }
 
+        // Locked / screen-off: fire official high-priority CATEGORY_CALL FullScreenIntent + direct startActivity backup
         val fullScreenPi = PendingIntent.getActivity(
             this,
             notifId,
@@ -156,6 +192,7 @@ class AlertForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         val notif = NotificationCompat.Builder(this, CH_CALL_ALERTS)
             .setSmallIcon(R.drawable.ic_bell_notif)
             .setContentTitle(caller)
@@ -163,8 +200,10 @@ class AlertForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setSilent(true)
+            .setSound(ringUri)
+            .setVibrate(longArrayOf(0, 900, 900))
             .setAutoCancel(true)
+            .setOngoing(true)
             .setTimeoutAfter(35_000L)
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
