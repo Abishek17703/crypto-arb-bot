@@ -61,8 +61,25 @@ jobs:
             sleep 3
           done
 
-  deploy-cloud-scanner:
+  deploy-ui-only:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-1
+      - name: Publish Clean UI Instantly to S3
+        run: |
+          aws s3 cp tokyo_engine/breakout-scanner.html "s3://crypto-arb-bot-tokyo-bin-767579108352/breakout-scanner.html" \
+            --region ap-northeast-1 \
+            --content-type "text/html; charset=utf-8" \
+            --cache-control "no-store, no-cache, must-revalidate, max-age=0"
+
+  deploy-cloud-scanner:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.modified, 'tokyo_engine/breakout_scanner_cloud.py') || contains(github.event.head_commit.added, 'tokyo_engine/breakout_scanner_cloud.py')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,7 +171,7 @@ jobs:
           [ "$STATUS" = "Success" ]
 
   build-breakout-apk:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.send_sample_call == true) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, 'apk') || contains(github.event.head_commit.message, 'v1.')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

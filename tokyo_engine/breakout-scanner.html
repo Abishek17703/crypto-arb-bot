@@ -3,86 +3,98 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#111315">
+<meta name="theme-color" content="#0e1012">
 <title>Breakout</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; background: #111315; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 14px 14px 48px; }
+  body { margin: 0; background: #0e1012; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 18px 16px 56px; -webkit-font-smoothing: antialiased; }
   .num { font-variant-numeric: tabular-nums; }
-  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
-  .title { font-size: 18px; font-weight: 600; color: #ffffff; letter-spacing: -0.2px; }
-  .sub { font-size: 11px; color: #8b929e; display: flex; align-items: center; gap: 6px; margin-top: 2px; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; display: inline-block; }
-  .btn { padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 500; background: #1e2126; border: 1px solid #2b2f36; color: #e5e7eb; cursor: pointer; }
-  .btn:active { background: #282c33; }
-  .btn.on { background: #2563eb; border-color: #2563eb; color: #ffffff; }
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
-  .seg { display: inline-flex; background: #1a1d21; border: 1px solid #262a30; border-radius: 8px; padding: 2px; gap: 2px; }
-  .seg button { border: none; background: transparent; color: #8b929e; padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 500; cursor: pointer; }
-  .seg button.on { background: #2563eb; color: #ffffff; }
-  .seg.subtle button.on { background: #2a2f38; color: #ffffff; }
-  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #1a1d21; border: 1px solid #262a30; border-radius: 10px; padding: 3px; margin: 12px 0; }
-  .tabs button { border: none; background: transparent; color: #8b929e; padding: 8px 6px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
-  .tabs button.on { background: #2563eb; color: #ffffff; }
-  .cnt { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: rgba(255,255,255,0.14); }
-  .tag { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
-  .tag.sh { background: #2a171b; color: #f87171; }
-  .tag.lg { background: #132a1c; color: #4ade80; }
-  .tag.chop { background: #1e2126; color: #9ca3af; }
-  .empty { background: #1a1d21; border: 1px solid #262a30; border-radius: 12px; padding: 24px 16px; text-align: center; color: #8b929e; font-size: 13px; }
-  .empty b { display: block; color: #e5e7eb; font-size: 14px; margin-bottom: 4px; }
-  .sec { font-size: 11px; font-weight: 600; color: #8b929e; text-transform: uppercase; letter-spacing: 0.4px; margin: 12px 0 8px; }
-  .card { background: #1a1d21; border: 1px solid #262a30; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
-  .chead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-  .coin { font-size: 16px; font-weight: 600; color: #ffffff; }
-  .rank { font-size: 11px; font-weight: 600; color: #8b929e; }
-  .drift { font-size: 11px; font-weight: 500; }
+
+  /* Header */
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .brand { display: flex; align-items: center; gap: 8px; }
+  .title { font-size: 20px; font-weight: 600; color: #ffffff; letter-spacing: -0.3px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
+  .actions { display: flex; gap: 12px; align-items: center; }
+  .ghost { border: none; background: transparent; color: #9ca3af; font-size: 13px; font-weight: 500; padding: 6px 4px; cursor: pointer; }
+  .ghost:active { color: #ffffff; }
+
+  /* Subtle status + risk row */
+  .meta-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; font-size: 12px; color: #8b929e; }
+  .reg-sh { color: #f87171; font-weight: 600; }
+  .reg-lg { color: #4ade80; font-weight: 600; }
+  .reg-ch { color: #9ca3af; font-weight: 500; }
+  .risks { display: flex; gap: 4px; }
+  .risks button { border: none; background: transparent; color: #6b7280; font-size: 12px; font-weight: 500; padding: 4px 7px; border-radius: 6px; cursor: pointer; }
+  .risks button.on { background: #1e2228; color: #ffffff; }
+
+  /* Minimal underline tabs */
+  .tabs { display: flex; gap: 24px; border-bottom: 1px solid #1f2329; margin-bottom: 18px; }
+  .tabs button { border: none; background: transparent; color: #6b7280; font-size: 14px; font-weight: 500; padding: 0 2px 10px; cursor: pointer; position: relative; }
+  .tabs button.on { color: #ffffff; font-weight: 600; }
+  .tabs button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #2563eb; border-radius: 2px; }
+  .tabs span { font-size: 12px; color: #6b7280; margin-left: 4px; }
+  .tabs button.on span { color: #93c5fd; }
+
+  /* Clean minimal cards */
+  .card { background: #16191d; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .chead { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  .coin-wrap { display: flex; align-items: baseline; gap: 8px; }
+  .coin { font-size: 17px; font-weight: 600; color: #ffffff; letter-spacing: -0.2px; }
+  .side-sh { font-size: 11px; font-weight: 600; color: #f87171; letter-spacing: 0.4px; }
+  .side-lg { font-size: 11px; font-weight: 600; color: #4ade80; letter-spacing: 0.4px; }
+  .drift { font-size: 11px; color: #6b7280; }
   .drift.ok { color: #4ade80; }
   .drift.skip { color: #f87171; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
-  .tile { background: #22262c; border: 1px solid #2c313a; border-radius: 8px; padding: 9px 8px; text-align: left; cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.08s; }
-  .tile:active { transform: scale(0.97); }
-  .tile.copied { background: #132a1c !important; border-color: #22c55e !important; }
-  .tile.primary { background: #2563eb; border-color: #2563eb; text-align: center; display: flex; flex-direction: column; justify-content: center; }
-  .tile .lbl { font-size: 10px; color: #8b929e; margin-bottom: 2px; }
-  .tile.primary .lbl { color: #dbeafe; }
-  .tile .val { font-size: 14px; font-weight: 600; color: #ffffff; }
+
+  /* Spacious 2x2 tap-to-copy tiles */
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: #1d2127; border: 1px solid transparent; border-radius: 10px; padding: 11px 12px; text-align: left; cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.08s; }
+  .tile:active { transform: scale(0.98); background: #232830; }
+  .tile.copied { background: #12261a; border-color: #22c55e; }
+  .tile .lbl { font-size: 11px; color: #7b8390; margin-bottom: 3px; }
+  .tile .val { font-size: 16px; font-weight: 600; color: #ffffff; }
   .tile.sl .val { color: #f87171; }
   .tile.tp .val { color: #4ade80; }
-  .tile.copied .val { color: #4ade80 !important; }
-  .watch { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-  .witem { background: #1a1d21; border: 1px solid #262a30; border-radius: 9px; padding: 9px 10px; font-size: 12px; }
+  .tile.copied .val { color: #4ade80; }
+
+  .cfoot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px solid #1f2329; font-size: 12px; color: #7b8390; }
+  .cfoot button { border: none; background: transparent; color: #7b8390; font-size: 12px; padding: 2px 0; cursor: pointer; }
+  .cfoot button.link { color: #60a5fa; font-weight: 500; }
+  .cfoot button.copied { color: #4ade80; font-weight: 600; }
+
+  .empty { padding: 48px 16px; text-align: center; color: #6b7280; font-size: 13px; }
+  .empty b { display: block; color: #d1d5db; font-size: 15px; font-weight: 500; margin-bottom: 6px; }
+
+  .wlist { background: #16191d; border-radius: 14px; overflow: hidden; }
+  .wrow { display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-bottom: 1px solid #1f2329; font-size: 13px; }
+  .wrow:last-child { border-bottom: none; }
 </style>
 </head>
 <body>
 <div class="top">
-  <div>
-    <div class="title">Breakout</div>
-    <div class="sub"><span class="dot"></span><span id="meta">Connecting...</span></div>
+  <div class="brand">
+    <span class="title">Breakout</span>
+    <span class="dot"></span>
   </div>
-  <div style="display:flex;gap:6px">
-    <button class="btn" id="btnCall">Test Call</button>
-    <button class="btn" id="btnRef">↻</button>
+  <div class="actions">
+    <button class="ghost" id="btnCall">Test Call</button>
+    <button class="ghost" id="btnRef">Refresh</button>
   </div>
 </div>
 
-<div class="row">
-  <div style="display:flex;align-items:center;gap:8px">
-    <span class="tag chop" id="regPill">Standby</span>
-    <span class="num" style="color:#d1d5db" id="btcPill">BTC --</span>
-    <span class="num" style="color:#8b929e" id="cdPill">--:--</span>
-  </div>
-  <div class="seg" id="riskSeg">
+<div class="meta-row">
+  <div class="num"><span id="regTxt" class="reg-ch">Standby</span> · <span id="btcTxt">BTC --</span> · <span id="cdTxt">--</span></div>
+  <div class="risks" id="riskSeg">
     <button data-risk="15" class="on">$15</button>
     <button data-risk="25">$25</button>
     <button data-risk="50">$50</button>
-    <button data-risk="75">$75</button>
   </div>
 </div>
 
 <div class="tabs">
-  <button id="tabLive" class="on">Live <span class="cnt" id="cntLive">0</span></button>
-  <button id="tabUp">Upcoming <span class="cnt" id="cntUp">0</span></button>
+  <button id="tabLive" class="on">Live <span id="cntLive">0</span></button>
+  <button id="tabUp">Upcoming <span id="cntUp">0</span></button>
 </div>
 
 <div id="content"></div>
@@ -93,12 +105,16 @@ let RISK = Number(localStorage.getItem("bk_risk") || "15");
 let TAB = "live";
 let LAST_DATA = null;
 
-function copyBox(el, val, lbl) {
+function doCopy(val, lbl) {
   if (window.AndroidBridge && window.AndroidBridge.copyText) {
     window.AndroidBridge.copyText(String(val), String(lbl));
   } else {
     navigator.clipboard?.writeText(String(val));
   }
+}
+
+function copyTile(el, val, lbl) {
+  doCopy(val, lbl);
   const valEl = el.querySelector(".val");
   if (!valEl) return;
   if (!el.dataset.orig) el.dataset.orig = valEl.textContent;
@@ -109,7 +125,20 @@ function copyBox(el, val, lbl) {
     el.classList.remove("copied");
     valEl.textContent = el.dataset.orig;
     delete el.dataset.orig;
-  }, 1100);
+  }, 1000);
+}
+
+function copyInline(el, val, lbl) {
+  doCopy(val, lbl);
+  if (!el.dataset.orig) el.dataset.orig = el.textContent;
+  el.classList.add("copied");
+  el.textContent = "Copied ✓";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => {
+    el.classList.remove("copied");
+    el.textContent = el.dataset.orig;
+    delete el.dataset.orig;
+  }, 1000);
 }
 
 function fmtQty(q) {
@@ -118,45 +147,42 @@ function fmtQty(q) {
   return q.toFixed(4);
 }
 
-function renderCard(o, idx, isClosed) {
+function renderCard(o, isClosed) {
   const mult = RISK / 15.0;
   const usd = Math.round(o.notional_15 * mult);
   const qty = fmtQty(o.qty_15 * mult);
   const isSh = o.side === "SHORT";
   const skip = Math.abs(o.drift_pct) > 1.5;
-  const driftHtml = isClosed
-    ? `<span class="drift ${skip ? "skip" : "ok"} num">Drift ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}% · ${skip ? "Skip" : "OK"}</span>`
-    : `<span class="drift" style="color:#8b929e">Wait :30 close</span>`;
+  const rightMeta = isClosed
+    ? `<span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
+    : `<span class="drift">Wait :30</span>`;
   const fullTxt = `${o.side} ${o.coin} | Entry ${o.entry_str} | SL ${o.sl_str} | TP ${o.tp_str} | Size $${usd} | Qty ${qty}`;
   return `
     <div class="card">
       <div class="chead">
-        <div style="display:flex;align-items:center;gap:8px">
-          <span class="rank">#${idx + 1}</span>
+        <div class="coin-wrap">
           <span class="coin">${o.coin}</span>
-          <span class="tag ${isSh ? "sh" : "lg"}">${o.side}</span>
+          <span class="${isSh ? "side-sh" : "side-lg"}">${o.side}</span>
         </div>
-        ${driftHtml}
+        ${rightMeta}
       </div>
       <div class="grid">
-        <button class="tile" onclick="copyBox(this,'${o.entry_str}','Entry')">
-          <div class="lbl">Entry</div><div class="val num">${o.entry_str}</div>
-        </button>
-        <button class="tile sl" onclick="copyBox(this,'${o.sl_str}','SL')">
-          <div class="lbl">Stop Loss</div><div class="val num">${o.sl_str}</div>
-        </button>
-        <button class="tile tp" onclick="copyBox(this,'${o.tp_str}','TP')">
-          <div class="lbl">Take Profit</div><div class="val num">${o.tp_str}</div>
-        </button>
-        <button class="tile" onclick="copyBox(this,'${usd}','Size USD')">
+        <button class="tile" onclick="copyTile(this,'${usd}','Size USD')">
           <div class="lbl">Size (USD)</div><div class="val num">$${usd}</div>
         </button>
-        <button class="tile" onclick="copyBox(this,'${qty}','Qty')">
+        <button class="tile" onclick="copyTile(this,'${qty}','Qty')">
           <div class="lbl">Quantity</div><div class="val num">${qty}</div>
         </button>
-        <button class="tile primary" onclick="copyBox(this,'${fullTxt.replace(/'/g,"")}','Ticket')">
-          <div class="lbl">Ticket</div><div class="val">Copy All</div>
+        <button class="tile sl" onclick="copyTile(this,'${o.sl_str}','SL')">
+          <div class="lbl">Stop Loss</div><div class="val num">${o.sl_str}</div>
         </button>
+        <button class="tile tp" onclick="copyTile(this,'${o.tp_str}','TP')">
+          <div class="lbl">Take Profit</div><div class="val num">${o.tp_str}</div>
+        </button>
+      </div>
+      <div class="cfoot">
+        <button class="num" onclick="copyInline(this,'${o.entry_str}','Entry')">Entry ${o.entry_str}</button>
+        <button class="link" onclick="copyInline(this,'${fullTxt.replace(/'/g,"")}','Ticket')">Copy All</button>
       </div>
     </div>`;
 }
@@ -165,42 +191,38 @@ function render() {
   const d = LAST_DATA;
   if (!d) return;
   const cl = d.closed || {}, dv = d.developing || {};
-  document.getElementById("meta").textContent = `${d.updated_ist || "--"} · ${d.coins_scanned || 42} pairs`;
-  const rp = document.getElementById("regPill");
-  const regLabel = dv.regime === "SHORT_ONLY" ? "Short Only" : (dv.regime === "LONG_ONLY" ? "Long Only" : "Standby");
-  rp.textContent = regLabel;
-  rp.className = "tag " + (dv.regime === "SHORT_ONLY" ? "sh" : (dv.regime === "LONG_ONLY" ? "lg" : "chop"));
-  document.getElementById("btcPill").textContent = `BTC ${dv.btc_px || "--"}`;
-  const m = Math.floor((d.secs_to_close || 0) / 60), s = (d.secs_to_close || 0) % 60;
-  document.getElementById("cdPill").textContent = `${m}m ${String(s).padStart(2,"0")}s`;
+  const rt = document.getElementById("regTxt");
+  if (dv.regime === "SHORT_ONLY") { rt.textContent = "Short"; rt.className = "reg-sh"; }
+  else if (dv.regime === "LONG_ONLY") { rt.textContent = "Long"; rt.className = "reg-lg"; }
+  else { rt.textContent = "Standby"; rt.className = "reg-ch"; }
+  document.getElementById("btcTxt").textContent = `BTC ${dv.btc_px ? Math.round(dv.btc_px).toLocaleString() : "--"}`;
+  document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m`;
 
   const liveOrders = (cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, 5) : [];
   const upOrders = Array.isArray(dv.orders) ? dv.orders.slice(0, 5) : [];
   const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
 
-  document.getElementById("cntLive").textContent = String(liveOrders.length);
-  document.getElementById("cntUp").textContent = String(upOrders.length || watchlist.length);
+  document.getElementById("cntLive").textContent = liveOrders.length ? String(liveOrders.length) : "";
+  document.getElementById("cntUp").textContent = upOrders.length ? String(upOrders.length) : "";
 
   let html = "";
   if (TAB === "live") {
     if (liveOrders.length) {
-      html += `<div class="sec">Top ${liveOrders.length} Trades to Place · ${cl.bar_close_ist} ($${RISK} risk each)</div>`;
-      html += liveOrders.map((o, i) => renderCard(o, i, true)).join("");
+      html = liveOrders.map(o => renderCard(o, true)).join("");
     } else {
-      html += `<div class="empty"><b>No live trades right now</b>${regLabel} · Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
+      html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
     }
   } else {
     if (upOrders.length) {
-      html += `<div class="sec">Forming for ${dv.bar_close_ist} (${dv.aligned_cnt}/42 · Do not enter early)</div>`;
-      html += upOrders.map((o, i) => renderCard(o, i, false)).join("");
-    }
-    if (watchlist.length) {
-      html += `<div class="sec">Closest to Breakout</div><div class="watch">`;
-      html += watchlist.map(w => `<div class="witem"><div style="font-weight:600;color:#fff">${w.coin} <span class="num" style="color:#d1d5db;font-weight:400">${w.price_str}</span></div><div class="num" style="color:#8b929e;font-size:11px;margin-top:2px">Trigger ${w.trigger_str} (${w.dist_pct}%)</div></div>`).join("");
-      html += `</div>`;
-    }
-    if (!upOrders.length && !watchlist.length) {
-      html += `<div class="empty"><b>No upcoming setups</b>Market in ${regLabel}</div>`;
+      html += upOrders.map(o => renderCard(o, false)).join("");
+    } else if (watchlist.length) {
+      html += `<div class="wlist">` + watchlist.map(w => `
+        <div class="wrow">
+          <div><b style="color:#fff">${w.coin}</b> <span class="num" style="color:#8b929e;margin-left:6px">${w.price_str}</span></div>
+          <div class="num" style="color:#8b929e">${w.trigger_str} (${w.dist_pct}%)</div>
+        </div>`).join("") + `</div>`;
+    } else {
+      html = `<div class="empty"><b>Nothing upcoming</b>Market in standby</div>`;
     }
   }
   document.getElementById("content").innerHTML = html;
