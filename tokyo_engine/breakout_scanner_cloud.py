@@ -173,7 +173,8 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             elif need_side == -1:
                 near.append((abs(ev["dist_lo"]), ev))
 
-        aligned.sort(key=lambda x: -x["score"])
+        # Top-5 ranker: tightest stop-loss % (calm volatility-compression breakouts), tie-break by score
+        aligned.sort(key=lambda x: (x["sl_pct"], -x["score"]))
         near.sort(key=lambda x: x[0])
         orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in aligned[:5]]
         watchlist = [
