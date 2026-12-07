@@ -21,16 +21,21 @@
   .seg button { border: none; background: transparent; color: #8b929e; padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 500; cursor: pointer; }
   .seg button.on { background: #2563eb; color: #ffffff; }
   .seg.subtle button.on { background: #2a2f38; color: #ffffff; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #1a1d21; border: 1px solid #262a30; border-radius: 10px; padding: 3px; margin: 12px 0; }
+  .tabs button { border: none; background: transparent; color: #8b929e; padding: 8px 6px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .tabs button.on { background: #2563eb; color: #ffffff; }
+  .cnt { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: rgba(255,255,255,0.14); }
   .tag { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
   .tag.sh { background: #2a171b; color: #f87171; }
   .tag.lg { background: #132a1c; color: #4ade80; }
   .tag.chop { background: #1e2126; color: #9ca3af; }
-  .status { background: #1a1d21; border: 1px solid #262a30; border-radius: 10px; padding: 11px 12px; font-size: 12px; color: #d1d5db; margin-bottom: 14px; }
-  .status.go { border-color: #2563eb; color: #ffffff; }
-  .sec { font-size: 11px; font-weight: 600; color: #8b929e; text-transform: uppercase; letter-spacing: 0.4px; margin: 14px 0 8px; }
+  .empty { background: #1a1d21; border: 1px solid #262a30; border-radius: 12px; padding: 24px 16px; text-align: center; color: #8b929e; font-size: 13px; }
+  .empty b { display: block; color: #e5e7eb; font-size: 14px; margin-bottom: 4px; }
+  .sec { font-size: 11px; font-weight: 600; color: #8b929e; text-transform: uppercase; letter-spacing: 0.4px; margin: 12px 0 8px; }
   .card { background: #1a1d21; border: 1px solid #262a30; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
   .chead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   .coin { font-size: 16px; font-weight: 600; color: #ffffff; }
+  .rank { font-size: 11px; font-weight: 600; color: #8b929e; }
   .drift { font-size: 11px; font-weight: 500; }
   .drift.ok { color: #4ade80; }
   .drift.skip { color: #f87171; }
@@ -56,7 +61,6 @@
     <div class="sub"><span class="dot"></span><span id="meta">Connecting...</span></div>
   </div>
   <div style="display:flex;gap:6px">
-    <button class="btn" id="btnDemo">Demo</button>
     <button class="btn" id="btnCall">Test Call</button>
     <button class="btn" id="btnRef">↻</button>
   </div>
@@ -76,32 +80,18 @@
   </div>
 </div>
 
-<div class="row">
-  <span style="color:#8b929e">Alert Caller</span>
-  <div class="seg subtle" id="callerSeg">
-    <button data-caller="Appa" class="on">Appa</button>
-    <button data-caller="Amma">Amma</button>
-    <button data-caller="Akka">Akka</button>
-  </div>
+<div class="tabs">
+  <button id="tabLive" class="on">Live <span class="cnt" id="cntLive">0</span></button>
+  <button id="tabUp">Upcoming <span class="cnt" id="cntUp">0</span></button>
 </div>
 
-<div class="status" id="banner">Waiting for cloud feed...</div>
 <div id="content"></div>
 
 <script>
 const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-1.amazonaws.com/breakout-scanner-live.json";
 let RISK = Number(localStorage.getItem("bk_risk") || "15");
-let CALLER = (window.AndroidBridge && window.AndroidBridge.getCallerName)
-  ? window.AndroidBridge.getCallerName()
-  : (localStorage.getItem("bk_caller") || "Appa");
-let DEMO_ON = false;
+let TAB = "live";
 let LAST_DATA = null;
-
-const DEMO_ORDERS = [
-  { coin: "WLD", side: "SHORT", entry_str: "0.2212", sl_str: "0.2359", tp_str: "0.2036", sl_pct: 6.64, tp_pct: 7.96, notional_15: 226, qty_15: 1022, vr: 2.1, dl_pct: -18.4, drift_pct: 0.2 },
-  { coin: "LINK", side: "SHORT", entry_str: "8.310", sl_str: "8.698", tp_str: "7.845", sl_pct: 4.66, tp_pct: 5.60, notional_15: 322, qty_15: 38.7, vr: 1.8, dl_pct: -12.1, drift_pct: -0.3 },
-  { coin: "BTC", side: "SHORT", entry_str: "48977.7", sl_str: "52199.6", tp_str: "45111.4", sl_pct: 6.58, tp_pct: 7.89, notional_15: 228, qty_15: 0.0047, vr: 2.4, dl_pct: -14.8, drift_pct: 0.4 },
-];
 
 function copyBox(el, val, lbl) {
   if (window.AndroidBridge && window.AndroidBridge.copyText) {
@@ -128,7 +118,7 @@ function fmtQty(q) {
   return q.toFixed(4);
 }
 
-function renderCard(o, isClosed) {
+function renderCard(o, idx, isClosed) {
   const mult = RISK / 15.0;
   const usd = Math.round(o.notional_15 * mult);
   const qty = fmtQty(o.qty_15 * mult);
@@ -136,12 +126,13 @@ function renderCard(o, isClosed) {
   const skip = Math.abs(o.drift_pct) > 1.5;
   const driftHtml = isClosed
     ? `<span class="drift ${skip ? "skip" : "ok"} num">Drift ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}% · ${skip ? "Skip" : "OK"}</span>`
-    : `<span class="drift" style="color:#8b929e">Preview</span>`;
+    : `<span class="drift" style="color:#8b929e">Wait :30 close</span>`;
   const fullTxt = `${o.side} ${o.coin} | Entry ${o.entry_str} | SL ${o.sl_str} | TP ${o.tp_str} | Size $${usd} | Qty ${qty}`;
   return `
     <div class="card">
       <div class="chead">
         <div style="display:flex;align-items:center;gap:8px">
+          <span class="rank">#${idx + 1}</span>
           <span class="coin">${o.coin}</span>
           <span class="tag ${isSh ? "sh" : "lg"}">${o.side}</span>
         </div>
@@ -174,7 +165,7 @@ function render() {
   const d = LAST_DATA;
   if (!d) return;
   const cl = d.closed || {}, dv = d.developing || {};
-  document.getElementById("meta").textContent = `Live · ${d.coins_scanned || 42} pairs · ${d.updated_ist || "--"}`;
+  document.getElementById("meta").textContent = `${d.updated_ist || "--"} · ${d.coins_scanned || 42} pairs`;
   const rp = document.getElementById("regPill");
   const regLabel = dv.regime === "SHORT_ONLY" ? "Short Only" : (dv.regime === "LONG_ONLY" ? "Long Only" : "Standby");
   rp.textContent = regLabel;
@@ -183,35 +174,34 @@ function render() {
   const m = Math.floor((d.secs_to_close || 0) / 60), s = (d.secs_to_close || 0) % 60;
   document.getElementById("cdPill").textContent = `${m}m ${String(s).padStart(2,"0")}s`;
 
-  const bn = document.getElementById("banner");
-  if (cl.signal_active) {
-    bn.className = "status go";
-    bn.textContent = `Execute Now (${cl.bar_close_ist}) · ${cl.aligned_cnt}/42 ${regLabel} · $${RISK} risk per slot`;
-  } else if (dv.signal_active) {
-    bn.className = "status go";
-    bn.textContent = `Forming (${dv.bar_close_ist}) · ${dv.aligned_cnt}/42 ${regLabel} · Wait for :30 close`;
-  } else {
-    bn.className = "status";
-    bn.textContent = `No confirmed setup · Closed ${cl.aligned_cnt || 0}/42 · Developing ${dv.aligned_cnt || 0}/42`;
-  }
+  const liveOrders = (cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, 5) : [];
+  const upOrders = Array.isArray(dv.orders) ? dv.orders.slice(0, 5) : [];
+  const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
+
+  document.getElementById("cntLive").textContent = String(liveOrders.length);
+  document.getElementById("cntUp").textContent = String(upOrders.length || watchlist.length);
 
   let html = "";
-  if (DEMO_ON) {
-    html += `<div class="sec">Demo Preview</div>`;
-    html += DEMO_ORDERS.map(o => renderCard(o, true)).join("");
-  }
-  if (cl.signal_active && (cl.orders || []).length) {
-    html += `<div class="sec">Confirmed · ${cl.bar_close_ist}</div>`;
-    html += cl.orders.slice(0, 5).map(o => renderCard(o, true)).join("");
-  }
-  if ((dv.orders || []).length) {
-    html += `<div class="sec">Developing · ${dv.bar_close_ist}</div>`;
-    html += dv.orders.slice(0, 5).map(o => renderCard(o, false)).join("");
-  }
-  if ((dv.watchlist || []).length) {
-    html += `<div class="sec">Closest Pairs</div><div class="watch">`;
-    html += dv.watchlist.map(w => `<div class="witem"><div style="font-weight:600;color:#fff">${w.coin} <span class="num" style="color:#d1d5db;font-weight:400">${w.price_str}</span></div><div class="num" style="color:#8b929e;font-size:11px;margin-top:2px">Trigger ${w.trigger_str} (${w.dist_pct}%)</div></div>`).join("");
-    html += `</div>`;
+  if (TAB === "live") {
+    if (liveOrders.length) {
+      html += `<div class="sec">Top ${liveOrders.length} Trades to Place · ${cl.bar_close_ist} ($${RISK} risk each)</div>`;
+      html += liveOrders.map((o, i) => renderCard(o, i, true)).join("");
+    } else {
+      html += `<div class="empty"><b>No live trades right now</b>${regLabel} · Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
+    }
+  } else {
+    if (upOrders.length) {
+      html += `<div class="sec">Forming for ${dv.bar_close_ist} (${dv.aligned_cnt}/42 · Do not enter early)</div>`;
+      html += upOrders.map((o, i) => renderCard(o, i, false)).join("");
+    }
+    if (watchlist.length) {
+      html += `<div class="sec">Closest to Breakout</div><div class="watch">`;
+      html += watchlist.map(w => `<div class="witem"><div style="font-weight:600;color:#fff">${w.coin} <span class="num" style="color:#d1d5db;font-weight:400">${w.price_str}</span></div><div class="num" style="color:#8b929e;font-size:11px;margin-top:2px">Trigger ${w.trigger_str} (${w.dist_pct}%)</div></div>`).join("");
+      html += `</div>`;
+    }
+    if (!upOrders.length && !watchlist.length) {
+      html += `<div class="empty"><b>No upcoming setups</b>Market in ${regLabel}</div>`;
+    }
   }
   document.getElementById("content").innerHTML = html;
 }
@@ -224,6 +214,18 @@ async function poll() {
   } catch (_) {}
 }
 
+document.getElementById("tabLive").onclick = () => {
+  TAB = "live";
+  document.getElementById("tabLive").classList.add("on");
+  document.getElementById("tabUp").classList.remove("on");
+  render();
+};
+document.getElementById("tabUp").onclick = () => {
+  TAB = "up";
+  document.getElementById("tabUp").classList.add("on");
+  document.getElementById("tabLive").classList.remove("on");
+  render();
+};
 document.querySelectorAll("#riskSeg button").forEach(b => {
   b.classList.toggle("on", Number(b.dataset.risk) === RISK);
   b.onclick = () => {
@@ -233,20 +235,6 @@ document.querySelectorAll("#riskSeg button").forEach(b => {
     render();
   };
 });
-document.querySelectorAll("#callerSeg button").forEach(b => {
-  b.classList.toggle("on", b.dataset.caller === CALLER);
-  b.onclick = () => {
-    CALLER = b.dataset.caller;
-    localStorage.setItem("bk_caller", CALLER);
-    document.querySelectorAll("#callerSeg button").forEach(x => x.classList.toggle("on", x.dataset.caller === CALLER));
-    if (window.AndroidBridge && window.AndroidBridge.setCallerName) window.AndroidBridge.setCallerName(CALLER);
-  };
-});
-document.getElementById("btnDemo").onclick = () => {
-  DEMO_ON = !DEMO_ON;
-  document.getElementById("btnDemo").classList.toggle("on", DEMO_ON);
-  render();
-};
 document.getElementById("btnCall").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();
 };

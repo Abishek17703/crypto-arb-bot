@@ -38,7 +38,9 @@ def fmt_px(p: float) -> str:
         return f"{p:.3f}"
     if p >= 0.1:
         return f"{p:.4f}"
-    return f"{p:.6f}"
+    if p >= 0.001:
+        return f"{p:.6f}"
+    return f"{p:.8f}"
 
 
 def fetch_klines(sym: str):
@@ -92,22 +94,27 @@ def eval_bar(ks, idx: int):
 
 
 def format_order(r: dict, live_px: float, risk_usd: float = 15.0) -> dict:
-    ep = r["cl"]
+    raw_coin = r["sym"].replace("USDT", "")
+    # Breakout lists 1000-prefixed Binance futures (1000FLOKI, 1000PEPE, 1000SHIB, 1000BONK) at 1x price
+    px_div = 1000.0 if raw_coin.startswith("1000") else 1.0
+    coin = raw_coin[4:] if raw_coin.startswith("1000") else raw_coin
+    ep = r["cl"] / px_div
+    lp = live_px / px_div
     sd = ep * r["sl_pct"]
     is_long = r["side"] == 1
     sl = ep - sd if is_long else ep + sd
     tp = ep + sd * 1.2 if is_long else ep - sd * 1.2
     notional = risk_usd / r["sl_pct"]
     qty = notional / max(ep, 1e-12)
-    drift_pct = ((live_px - ep) / max(ep, 1e-12)) * 100.0 * (1.0 if is_long else -1.0)
+    drift_pct = ((lp - ep) / max(ep, 1e-12)) * 100.0 * (1.0 if is_long else -1.0)
     return {
         "sym": r["sym"],
-        "coin": r["sym"].replace("USDT", ""),
+        "coin": coin,
         "side": "LONG" if is_long else "SHORT",
         "entry": ep,
         "entry_str": fmt_px(ep),
-        "live": live_px,
-        "live_str": fmt_px(live_px),
+        "live": lp,
+        "live_str": fmt_px(lp),
         "drift_pct": round(drift_pct, 2),
         "sl": sl,
         "sl_str": fmt_px(sl),
@@ -168,7 +175,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
 
         aligned.sort(key=lambda x: -x["score"])
         near.sort(key=lambda x: x[0])
-        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in aligned[:6]]
+        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in aligned[:5]]
         watchlist = [
             {
                 "coin": r["sym"].replace("USDT", ""),
