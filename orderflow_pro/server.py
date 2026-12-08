@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import gzip
 import json
 import math
@@ -22,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "orderflow.db"
 INDEX_PATH = BASE_DIR / "index.html"
+RAM_WINDOW_MS = 3 * 3_600_000  # Keep hot 3h in RAM (~35MB); older history served losslessly from SQLite!
 
 SYMBOLS = {
     "ETHUSDT": {
@@ -75,7 +77,7 @@ def init_db() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA cache_size=-32000;")
+    conn.execute("PRAGMA cache_size=-4000;")
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS footprint_1m (
             sym TEXT NOT NULL,
@@ -186,14 +188,25 @@ class RecorderState:
         # Active backfill lock per symbol
         self.backfill_busy: Set[str] = set()
         self.backfill_status: Dict[str, dict] = {}
-        # Trade counters
+        # Trade counters & total DB minute counts (including cold SQLite history)
         self.live_trade_count = 0
         self.book_snapshot_count = 0
+        self.db_book_mins: Dict[str, int] = defaultdict(int)
+        self.db_fp_mins: Dict[str, int] = defaultdict(int)
+        self._last_evict_ts: float = 0.0
 
     def load_ram_from_db(self):
-        cutoff = int(time.time() * 1000) - 36 * 3_600_000
+        cutoff = int(time.time() * 1000) - RAM_WINDOW_MS
         try:
             conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
+            conn.execute("PRAGMA cache_size=-4000;")
+            for sym in SYMBOLS:
+                self.db_book_mins[sym] = conn.execute(
+                    "SELECT COUNT(*) FROM book_1m_blob WHERE sym=?", (sym,)
+                ).fetchone()[0]
+                self.db_fp_mins[sym] = conn.execute(
+                    "SELECT COUNT(DISTINCT bar_t) FROM footprint_1m WHERE sym=?", (sym,)
+                ).fetchone()[0]
             for sym, bt, pr, src, bu, su, tr in conn.execute(
                 "SELECT sym, bar_t, price_row, source, buy_usd, sell_usd, trades FROM footprint_1m WHERE bar_t >= ? ORDER BY bar_t DESC",
                 (cutoff,),
@@ -210,13 +223,43 @@ class RecorderState:
                 self.ram_book[sym][bt] = {pr: [bu, au, 1] for pr, bu, au in rows}
             for sym in SYMBOLS:
                 self.ram_big[sym] = conn.execute(
-                    "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? ORDER BY ts DESC LIMIT 500",
+                    "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? ORDER BY ts DESC LIMIT 300",
                     (sym, cutoff),
                 ).fetchall()
             conn.close()
             self.hm_memo.clear()
+            gc.collect()
         except Exception as e:
             print(f"[RAM warm load error] {e}")
+
+    def evict_old_ram(self):
+        now_t = time.time()
+        if now_t - self._last_evict_ts < 60.0:
+            return
+        self._last_evict_ts = now_t
+        cutoff = int(now_t * 1000) - RAM_WINDOW_MS
+        evicted = 0
+        for sym in SYMBOLS:
+            bks = self.ram_book.get(sym)
+            if bks:
+                for old_t in [t for t in bks if t < cutoff]:
+                    if (sym, old_t) not in self.dirty_book:
+                        del bks[old_t]
+                        evicted += 1
+            fps = self.ram_fp.get(sym)
+            if fps:
+                for old_t in [t for t in fps if t < cutoff]:
+                    del fps[old_t]
+                    evicted += 1
+            rb = self.ram_big.get(sym)
+            if rb and len(rb) > 300:
+                del rb[300:]
+        if len(self.hm_memo) > 16:
+            self.hm_memo.clear()
+        if len(BUNDLE_BYTES_CACHE) > 16:
+            BUNDLE_BYTES_CACHE.clear()
+        if evicted > 0:
+            gc.collect()
 
     def _align_to_bnp(self, sym: str, price: float, venue: str) -> float:
         if venue == "BN-P":
@@ -340,6 +383,9 @@ class RecorderState:
                     bk_blobs,
                 )
             self.db.commit()
+            for s_k, _ in dirty_bk:
+                self.db_book_mins[s_k] = max(self.db_book_mins[s_k], len(self.ram_book.get(s_k, {})))
+            self.evict_old_ram()
         except Exception as e:
             print(f"[DB flush error] {e}")
 
@@ -408,11 +454,6 @@ class RecorderState:
                     acc[2] += 1
         self.dirty_book.add((sym, bar_t))
         self.book_snapshot_count += 1
-        # Evict RAM minutes older than 72h
-        cutoff = bar_t - 72 * 3_600_000
-        if len(self.ram_book[sym]) > 4400:
-            for old_t in [t for t in self.ram_book[sym] if t < cutoff]:
-                del self.ram_book[sym][old_t]
 
 
 STATE = RecorderState()
@@ -1054,8 +1095,8 @@ def build_status_ram(sym: str) -> dict:
         "uptime_s": int((time.time() * 1000 - STATE.start_ts) / 1000),
         "ws_venues": sorted(STATE.ws_venues),
         "book_venues": d.get("venues", []),
-        "footprint_recorded_mins": len(STATE.ram_fp.get(sym, {})),
-        "heatmap_recorded_mins": len(STATE.ram_book.get(sym, {})),
+        "footprint_recorded_mins": max(STATE.db_fp_mins.get(sym, 0), len(STATE.ram_fp.get(sym, {}))),
+        "heatmap_recorded_mins": max(STATE.db_book_mins.get(sym, 0), len(STATE.ram_book.get(sym, {}))),
         "live_trades_ingested": STATE.live_trade_count,
         "book_snapshots_saved": STATE.book_snapshot_count,
         "backfill_busy": sym in STATE.backfill_busy,
@@ -1071,10 +1112,9 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
     bars_out: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
     bar_sources: Dict[int, Set[str]] = defaultdict(set)
     bar_min_counts: Dict[int, int] = defaultdict(int)
+    seen_bts: Set[int] = set()
 
-    for bt, srcs in fp_sym.items():
-        if bt < from_ms or bt > to_ms:
-            continue
+    def add_fp_minute(bt: int, srcs: Dict[str, Dict[float, List[float]]]):
         live_rows = srcs.get("live")
         bf_rows = srcs.get("backfill")
         live_v = sum(v[0] + v[1] for v in live_rows.values()) if live_rows else 0.0
@@ -1082,7 +1122,7 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
         chosen = "live" if (live_v > 0 and (bf_v == 0 or live_v >= bf_v * 0.5)) else "backfill"
         chosen_rows = srcs.get(chosen)
         if not chosen_rows:
-            continue
+            return
         parent_t = (bt // tf_ms) * tf_ms
         bar_sources[parent_t].add(chosen)
         bar_min_counts[parent_t] += 1
@@ -1093,6 +1133,29 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
             acc[0] += v[0]
             acc[1] += v[1]
             acc[2] += v[2]
+
+    for bt, srcs in list(fp_sym.items()):
+        if from_ms <= bt <= to_ms:
+            seen_bts.add(bt)
+            add_fp_minute(bt, srcs)
+
+    # Lossless cold SQLite fallback for history older than the 3h hot RAM window
+    ram_floor = int(time.time() * 1000) - RAM_WINDOW_MS + 60_000
+    if from_ms < ram_floor:
+        cold_to = min(to_ms, ram_floor)
+        cold_map: Dict[int, Dict[str, Dict[float, List[float]]]] = defaultdict(lambda: defaultdict(dict))
+        try:
+            for bt, pr, src, bu, su, tr in STATE.db.execute(
+                "SELECT bar_t, price_row, source, buy_usd, sell_usd, trades FROM footprint_1m "
+                "WHERE sym=? AND bar_t >= ? AND bar_t <= ?",
+                (sym, from_ms, cold_to),
+            ):
+                if bt not in seen_bts:
+                    cold_map[bt][src][pr] = [bu, su, tr]
+        except Exception:
+            pass
+        for bt, srcs in cold_map.items():
+            add_fp_minute(bt, srcs)
 
     expected_mins = max(1, tf_ms // 60_000)
     formatted = {}
@@ -1110,6 +1173,15 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
         }
 
     bigs = [r for r in STATE.ram_big.get(sym, ()) if from_ms <= r[0] <= to_ms]
+    if from_ms < ram_floor and len(bigs) < 120:
+        try:
+            cold_bigs = STATE.db.execute(
+                "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? AND ts < ? ORDER BY usd DESC LIMIT 120",
+                (sym, from_ms, ram_floor),
+            ).fetchall()
+            bigs.extend(cold_bigs)
+        except Exception:
+            pass
     bigs.sort(key=lambda x: -x[2])
     bigs = bigs[:120]
 
@@ -1130,8 +1202,9 @@ BUNDLE_BYTES_CACHE: Dict[Tuple[str, str, float], Tuple[float, bytes]] = {}
 def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
     now = time.time()
     ck = (sym, tf)
+    ttl = 12.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 2.5
     cached = STATE.hm_memo.get(ck)
-    if cached and (now - cached[0] < 2.5):
+    if cached and (now - cached[0] < ttl):
         out = dict(cached[1])
         out["live_depth"] = STATE.depth.get(sym)
         return out
@@ -1144,9 +1217,11 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
 
     bk_sym = STATE.ram_book.get(sym, {})
     cols: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
-    for bt, bmap in bk_sym.items():
+    seen_bts: Set[int] = set()
+    for bt, bmap in list(bk_sym.items()):
         if bt < from_ms or bt > to_ms:
             continue
+        seen_bts.add(bt)
         pt = (bt // tf_ms) * tf_ms
         cmap = cols[pt]
         for pr, v in bmap.items():
@@ -1155,6 +1230,28 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
                 acc[0] += v[0] / v[2]
                 acc[1] += v[1] / v[2]
                 acc[2] += 1
+
+    # Lossless cold SQLite fallback for heatmap history older than the 3h hot RAM window
+    ram_floor = int(now * 1000) - RAM_WINDOW_MS + 60_000
+    if from_ms < ram_floor:
+        cold_to = min(to_ms, ram_floor)
+        try:
+            for bt, blob in STATE.db.execute(
+                "SELECT bar_t, blob FROM book_1m_blob WHERE sym=? AND bar_t >= ? AND bar_t <= ?",
+                (sym, from_ms, cold_to),
+            ):
+                if bt in seen_bts:
+                    continue
+                pt = (bt // tf_ms) * tf_ms
+                cmap = cols[pt]
+                for pr, bu, au in json.loads(zlib.decompress(blob).decode("utf-8")):
+                    if lo_p <= pr <= hi_p:
+                        acc = cmap[pr]
+                        acc[0] += bu
+                        acc[1] += au
+                        acc[2] += 1
+        except Exception:
+            pass
 
     out_cols = {
         str(pt): [
@@ -1166,7 +1263,7 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
     res = {
         "sym": sym, "tf": tf,
         "book_step": SYMBOLS[sym]["book_step"],
-        "recorded_mins": len(bk_sym),
+        "recorded_mins": max(STATE.db_book_mins.get(sym, 0), len(bk_sym)),
         "cols": out_cols,
         "live_depth": STATE.depth.get(sym),
     }
