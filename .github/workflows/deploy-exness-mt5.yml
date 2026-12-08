@@ -9,6 +9,7 @@ on:
         default: 'probe_and_backup'
         type: choice
         options:
+          - check_status
           - probe_and_backup
           - restore_arb
 
@@ -32,7 +33,20 @@ jobs:
       - name: Execute SSM Action (${{ inputs.action }})
         run: |
           INST_ID="i-046fed60c07b7a799"
-          if [ "${{ inputs.action }}" = "probe_and_backup" ]; then
+          if [ "${{ inputs.action }}" = "check_status" ]; then
+            SSM_JSON=$(jq -nc '{commands:[
+              "echo === OS/RAM/DISK ===",
+              "cat /etc/os-release | head -n 3",
+              "free -h",
+              "df -h /",
+              "echo === BACKUP ===",
+              "ls -lh /opt/reserve_backups/ 2>&1 || true",
+              "echo === RUNNING ===",
+              "systemctl is-active tokyo-telemetry.service 2>&1 || true",
+              "ps -eo pid,pmem,comm,args --sort=-pmem | head -n 10",
+              "which docker wine cloudflared aws 2>&1 || true"
+            ]}')
+          elif [ "${{ inputs.action }}" = "probe_and_backup" ]; then
             SSM_JSON=$(jq -nc '{commands:[
               "set -e",
               "echo === SYS ===",
