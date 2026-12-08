@@ -1,0 +1,79 @@
+name: Exness MT5 Tokyo 24x7 Manager
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Action to run on Tokyo EC2'
+        required: true
+        default: 'probe_and_backup'
+        type: choice
+        options:
+          - probe_and_backup
+          - restore_arb
+
+jobs:
+  run-tokyo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-1
+
+      - name: Check EC2 Instance Specs & Cost Tier
+        run: |
+          aws ec2 describe-instances --instance-ids i-046fed60c07b7a799 \
+            --query "Reservations[*].Instances[*].[InstanceId,InstanceType,Architecture,State.Name,PublicIpAddress,LaunchTime]" \
+            --output table
+
+      - name: Execute SSM Action (${{ inputs.action }})
+        run: |
+          INST_ID="i-046fed60c07b7a799"
+          if [ "${{ inputs.action }}" = "probe_and_backup" ]; then
+            SSM_JSON=$(jq -nc '{commands:[
+              "set -e",
+              "echo === SYS ===",
+              "uname -a",
+              "free -h",
+              "df -h /",
+              "which docker wine wine64 cloudflared python3 2>&1 || true",
+              "echo === SERVICES ===",
+              "systemctl list-units --type=service --state=running | grep -iE \"tokyo|arb|breakout|exness|docker\" || true",
+              "ps -eo pid,pmem,rss,comm,args --sort=-rss | head -n 15",
+              "echo === BACKUP CRYPTO-ARB-BOT TO RESERVE ===",
+              "sudo mkdir -p /opt/reserve_backups",
+              "if [ -d /opt/crypto-arb-bot ]; then sudo tar -czf /opt/reserve_backups/crypto-arb-bot-backup.tar.gz -C /opt crypto-arb-bot; ls -lh /opt/reserve_backups/crypto-arb-bot-backup.tar.gz; fi",
+              "sudo systemctl stop tokyo-telemetry.service || true",
+              "sudo systemctl disable tokyo-telemetry.service || true",
+              "sudo pkill -15 -f /opt/crypto-arb-bot/lighter_go_bot || true",
+              "sudo pkill -15 -f /opt/crypto-arb-bot/arena_go || true",
+              "sudo pkill -15 -f /opt/crypto-arb-bot/tick_collector_go || true",
+              "sudo pkill -15 -f \"python3.*[t]elemetry_sync\" || true",
+              "sleep 2",
+              "echo === FREE RAM AFTER RESERVE ===",
+              "free -h"
+            ]}')
+          else
+            SSM_JSON=$(jq -nc '{commands:[
+              "set -e",
+              "sudo systemctl enable tokyo-telemetry.service || true",
+              "sudo systemctl start tokyo-telemetry.service || true",
+              "systemctl is-active tokyo-telemetry.service || true"
+            ]}')
+          fi
+          CMD_ID=$(aws ssm send-command --instance-ids "$INST_ID" --document-name "AWS-RunShellScript" --parameters "$SSM_JSON" --query "Command.CommandId" --output text)
+          echo "SSM CommandId: $CMD_ID"
+          STATUS="Pending"
+          for i in $(seq 1 25); do
+            sleep 3
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --query "Status" --output text 2>/dev/null || echo "Pending")
+            echo "Poll $i: $STATUS"
+            case "$STATUS" in
+              Success|Failed|Cancelled|TimedOut) break ;;
+            esac
+          done
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INST_ID" --query "[StandardOutputContent,StandardErrorContent]" --output text || true
+          [ "$STATUS" = "Success" ]
