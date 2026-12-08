@@ -100,8 +100,14 @@ systemctl enable caddy.service
 systemctl restart caddy.service
 
 echo "[5/5] Verifying local server & services..."
-sleep 4
-curl -fsS http://127.0.0.1:8765/api/status | head -c 200
+OK=0
+for i in $(seq 1 10); do
+  if curl -fsS --max-time 3 http://127.0.0.1:8765/api/status | head -c 200; then
+    OK=1; break
+  fi
+  sleep 2
+done
 echo ""
+[ "$OK" -eq 1 ]
 systemctl is-active orderflow-pro.service caddy.service
 echo "DEPLOY_DONE https://${DOMAIN}"

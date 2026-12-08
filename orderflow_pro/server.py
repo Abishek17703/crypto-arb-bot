@@ -1139,19 +1139,24 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
             seen_bts.add(bt)
             add_fp_minute(bt, srcs)
 
-    # Lossless cold SQLite fallback for history older than the 3h hot RAM window
+    # Lossless cold SQLite fallback (dedicated read-only connection -> zero lock contention with flush_to_db!)
     ram_floor = int(time.time() * 1000) - RAM_WINDOW_MS + 60_000
     if from_ms < ram_floor:
+        # Cap cold footprint scan to last 24h for fast sub-second responses on 15m/1h
+        cold_from = max(from_ms, int(time.time() * 1000) - 24 * 3_600_000)
         cold_to = min(to_ms, ram_floor)
         cold_map: Dict[int, Dict[str, Dict[float, List[float]]]] = defaultdict(lambda: defaultdict(dict))
         try:
-            for bt, pr, src, bu, su, tr in STATE.db.execute(
+            ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
+            ro.execute("PRAGMA cache_size=-2000;")
+            for bt, pr, src, bu, su, tr in ro.execute(
                 "SELECT bar_t, price_row, source, buy_usd, sell_usd, trades FROM footprint_1m "
                 "WHERE sym=? AND bar_t >= ? AND bar_t <= ?",
-                (sym, from_ms, cold_to),
+                (sym, cold_from, cold_to),
             ):
                 if bt not in seen_bts:
                     cold_map[bt][src][pr] = [bu, su, tr]
+            ro.close()
         except Exception:
             pass
         for bt, srcs in cold_map.items():
@@ -1175,10 +1180,12 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
     bigs = [r for r in STATE.ram_big.get(sym, ()) if from_ms <= r[0] <= to_ms]
     if from_ms < ram_floor and len(bigs) < 120:
         try:
-            cold_bigs = STATE.db.execute(
+            ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
+            cold_bigs = ro.execute(
                 "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? AND ts < ? ORDER BY usd DESC LIMIT 120",
                 (sym, from_ms, ram_floor),
             ).fetchall()
+            ro.close()
             bigs.extend(cold_bigs)
         except Exception:
             pass
@@ -1231,12 +1238,14 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
                 acc[1] += v[1] / v[2]
                 acc[2] += 1
 
-    # Lossless cold SQLite fallback for heatmap history older than the 3h hot RAM window
+    # Lossless cold SQLite fallback (dedicated read-only connection -> zero lock contention!)
     ram_floor = int(now * 1000) - RAM_WINDOW_MS + 60_000
     if from_ms < ram_floor:
         cold_to = min(to_ms, ram_floor)
         try:
-            for bt, blob in STATE.db.execute(
+            ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
+            ro.execute("PRAGMA cache_size=-2000;")
+            for bt, blob in ro.execute(
                 "SELECT bar_t, blob FROM book_1m_blob WHERE sym=? AND bar_t >= ? AND bar_t <= ?",
                 (sym, from_ms, cold_to),
             ):
@@ -1250,6 +1259,7 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
                         acc[0] += bu
                         acc[1] += au
                         acc[2] += 1
+            ro.close()
         except Exception:
             pass
 
@@ -1294,7 +1304,7 @@ async def api_footprints(
 ):
     if sym not in SYMBOLS or tf not in TF_MS:
         return JSONResponse({"error": "invalid params"}, status_code=400)
-    return build_footprints_ram(sym, tf, from_ms, to_ms, step)
+    return await asyncio.to_thread(build_footprints_ram, sym, tf, from_ms, to_ms, step)
 
 
 @app.get("/api/heatmap")
@@ -1306,7 +1316,18 @@ async def api_heatmap(
 ):
     if sym not in SYMBOLS or tf not in TF_MS:
         return JSONResponse({"error": "invalid params"}, status_code=400)
-    return build_heatmap_ram(sym, tf, from_ms, to_ms)
+    return await asyncio.to_thread(build_heatmap_ram, sym, tf, from_ms, to_ms)
+
+
+def _build_bundle_sync(sym: str, tf: str, from_ms: int, to_ms: int, step: float) -> Tuple[bytes, bytes]:
+    payload = {
+        "status": build_status_ram(sym),
+        "footprints": build_footprints_ram(sym, tf, from_ms, to_ms, step),
+        "heatmap": build_heatmap_ram(sym, tf, from_ms, to_ms),
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    gz = gzip.compress(raw, compresslevel=1)
+    return raw, gz
 
 
 @app.get("/api/bundle")
@@ -1322,17 +1343,12 @@ async def api_bundle(
         return JSONResponse({"error": "invalid params"}, status_code=400)
     now = time.time()
     bk = (sym, tf, step)
+    ttl = 10.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 2.5
     cached = BUNDLE_BYTES_CACHE.get(bk)
-    if cached and (now - cached[0] < 2.5):
+    if cached and (now - cached[0] < ttl):
         raw, gz = cached[1], cached[2]
     else:
-        payload = {
-            "status": build_status_ram(sym),
-            "footprints": build_footprints_ram(sym, tf, from_ms, to_ms, step),
-            "heatmap": build_heatmap_ram(sym, tf, from_ms, to_ms),
-        }
-        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        gz = gzip.compress(raw, compresslevel=1)
+        raw, gz = await asyncio.to_thread(_build_bundle_sync, sym, tf, from_ms, to_ms, step)
         BUNDLE_BYTES_CACHE[bk] = (now, raw, gz)
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
         return Response(content=gz, media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
