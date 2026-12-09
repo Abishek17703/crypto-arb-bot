@@ -131,7 +131,8 @@ function renderCard(o, isClosed) {
   const usd = Math.round(o.notional_15);
   const qty = fmtQty(o.qty_15);
   const isSh = o.side === "SHORT";
-  const skip = Math.abs(o.drift_pct) > 1.5;
+  const maxDrift = Math.max(0.35, (o.sl_pct || 2.5) * 0.15);
+  const skip = (o.drift_pct > maxDrift) || (o.drift_pct < -1.5);
   const rightMeta = isClosed
     ? `<span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
     : `<span class="drift">Wait :30</span>`;

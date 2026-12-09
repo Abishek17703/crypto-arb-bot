@@ -158,7 +158,7 @@ def eval_bar(ks, idx: int):
     atr14 = tr_sum / 14.0
     cl = float(ks[idx][4])
     ap = atr14 / max(cl, 1e-9)
-    sl_pct = max(0.018, min(0.08, 3.0 * ap))
+    sl_pct = max(0.025, min(0.08, 3.0 * ap))
     side = 1 if (cl > hi20 and dl >= 0.05) else (-1 if (cl < lo20 and dl <= -0.05) else 0)
     score = math.log1p(qv) * abs(dl)
     return {
