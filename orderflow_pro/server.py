@@ -48,8 +48,8 @@ SYMBOLS = {
     },
 }
 
-# Only keep continuous 24/7 L2 depth WebSockets & book polling on core Exness markets (other coins load on-demand when viewed!)
-HOT_SYMS = ("BTCUSDT", "XAUUSDT", "USDJPY")
+# Keep continuous 24/7 L2 depth WebSockets & book polling on all 4 core Exness markets
+HOT_SYMS = ("BTCUSDT", "XAUUSDT", "USDJPY", "ETHUSDT")
 
 TF_MS = {
     "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
@@ -196,6 +196,9 @@ class RecorderState:
         # Dynamic Exness price basis offsets: sym -> {"offset": float, "src": str, "ts": int}
         self.exness_basis: Dict[str, dict] = {}
         self.last_spot_xau_ts: float = 0.0
+        # Anti-spoof wall persistence EMA cache & live 9-broker FXSSI retail sentiment
+        self.wall_ema: Dict[Tuple[str, str], Dict[float, float]] = defaultdict(dict)
+        self.retail_sentiment: Dict[str, dict] = {}
         # Micro-batched outgoing WS trades per symbol (cuts CPU 20x vs per-trade create_task!)
         self.pending_ws_trades: Dict[str, List[list]] = defaultdict(list)
         self.http_session: Optional[aiohttp.ClientSession] = None
@@ -428,17 +431,37 @@ class RecorderState:
         ask_floor_bucket = round(bid_ceil_bucket + step, 6)
         for vname, v in active.items():
             v_mid = v.get("mid", 0.0)
-            off = (mid - v_mid) if (vname != "BN-P" and v_mid > 0 and abs(mid - v_mid) <= mid * 0.015) else 0.0
+            gap_pct = abs(mid - v_mid) / mid if (v_mid > 0 and mid > 0) else 0.0
+            off = (mid - v_mid) if (vname != "BN-P" and v_mid > 0 and gap_pct <= 0.015) else 0.0
+            # Down-weight drifted token proxies (e.g. PAXG/XAUT when >0.25% off Spot Gold) so exact round-number walls stay sharp
+            v_wt = 0.45 if (sym == "XAUUSDT" and vname != "BN-P" and gap_pct > 0.0025) else 1.0
             for p, u in v["b"]:
                 ap = p + off
                 if lo_cut <= ap <= mid:
                     bp = min(bid_ceil_bucket, bucket_price(ap, step))
-                    bid_map[bp] += u
+                    bid_map[bp] += u * v_wt
             for p, u in v["a"]:
                 ap = p + off
                 if mid <= ap <= hi_cut:
                     ap_b = max(ask_floor_bucket, round(math.ceil(ap / step) * step, 6))
-                    ask_map[ap_b] += u
+                    ask_map[ap_b] += u * v_wt
+        # Anti-spoof wall persistence filter: damp 1-tick flash spikes (alpha=0.45 up), react fast when walls are genuinely eaten (alpha=0.85 down)
+        for side_k, raw_map in (("b", bid_map), ("a", ask_map)):
+            ema_m = self.wall_ema[(sym, side_k)]
+            for pr in list(raw_map.keys()):
+                val = raw_map[pr]
+                prev = ema_m.get(pr)
+                if prev is None:
+                    sm = val * 0.55  # new order must persist to reach full brightness
+                elif val > prev * 1.4:
+                    sm = prev + 0.45 * (val - prev)
+                else:
+                    sm = prev + 0.85 * (val - prev)
+                ema_m[pr] = sm
+                raw_map[pr] = sm
+            # Prune disappeared buckets from EMA cache
+            for pr in [k for k in ema_m if k not in raw_map]:
+                del ema_m[pr]
         bids = sorted([[p, round(u, 2)] for p, u in bid_map.items()], key=lambda x: -x[0])
         asks = sorted([[p, round(u, 2)] for p, u in ask_map.items()], key=lambda x: x[0])
         self.depth[sym] = {
@@ -479,7 +502,9 @@ STATE = RecorderState()
 # -------------------- LIVE WEBSOCKET COLLECTORS --------------------
 async def ws_binance_perp():
     bn_syms = [s for s, cfg in SYMBOLS.items() if not cfg.get("no_bn")]
-    streams = "/".join(f"{s.lower()}@aggTrade" for s in bn_syms)
+    extra_map = {"PAXGUSDT": "XAUUSDT"} if "XAUUSDT" in SYMBOLS else {}
+    all_streams = [f"{s.lower()}@aggTrade" for s in bn_syms] + [f"{k.lower()}@aggTrade" for k in extra_map]
+    streams = "/".join(all_streams)
     url = f"wss://fstream.binance.com/market/stream?streams={streams}"
     while True:
         try:
@@ -489,7 +514,10 @@ async def ws_binance_perp():
                     msg = json.loads(raw)
                     d = msg.get("data")
                     if d and "p" in d:
-                        STATE.ingest_live_trade(d["s"], float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), "BN-P")
+                        raw_s = d["s"]
+                        tgt = extra_map.get(raw_s, raw_s)
+                        v_lbl = "BN-PG" if raw_s in extra_map else "BN-P"
+                        STATE.ingest_live_trade(tgt, float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), v_lbl)
         except Exception:
             STATE.ws_venues.discard("BN-P")
             await asyncio.sleep(3)
@@ -517,7 +545,8 @@ async def ws_binance_spot():
 async def ws_bybit():
     url = "wss://stream.bybit.com/v5/public/linear"
     byb_syms = [s for s, cfg in SYMBOLS.items() if not cfg.get("no_bn")]
-    args = [f"publicTrade.{s}" for s in byb_syms]
+    byb_extra = {"XAUTUSDT": "XAUUSDT"} if "XAUUSDT" in SYMBOLS else {}
+    args = [f"publicTrade.{s}" for s in byb_syms] + [f"publicTrade.{k}" for k in byb_extra]
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
@@ -528,14 +557,90 @@ async def ws_bybit():
                     data = msg.get("data")
                     if isinstance(data, list):
                         for t in data:
-                            s = t.get("s")
-                            if s in SYMBOLS:
+                            raw_s = t.get("s")
+                            tgt = byb_extra.get(raw_s, raw_s)
+                            if tgt in SYMBOLS:
+                                v_lbl = "BYB-XT" if raw_s in byb_extra else "BYB"
                                 STATE.ingest_live_trade(
-                                    s, float(t["p"]), float(t["v"]), t.get("S") == "Sell", int(t["T"]), "BYB"
+                                    tgt, float(t["p"]), float(t["v"]), t.get("S") == "Sell", int(t["T"]), v_lbl
                                 )
         except Exception:
             STATE.ws_venues.discard("BYB")
             await asyncio.sleep(3)
+
+
+async def ws_gmo_fx():
+    """Real-time 100ms institutional Japanese FX WebSocket (GMO Coin FX USD_JPY) for live USDJPY tick-direction orderflow!"""
+    if "USDJPY" not in SYMBOLS:
+        return
+    url = "wss://forex-api.coin.z.com/ws/public/v1"
+    last_mid = 0.0
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+                await ws.send(json.dumps({"command": "subscribe", "channel": "ticker", "symbol": "USD_JPY"}))
+                STATE.ws_venues.add("GMO-FX")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("symbol") != "USD_JPY" or msg.get("status") != "OPEN":
+                        continue
+                    bid_v = float(msg.get("bid") or 0.0)
+                    ask_v = float(msg.get("ask") or 0.0)
+                    if bid_v <= 0 or ask_v <= 0:
+                        continue
+                    mid_v = 0.5 * (bid_v + ask_v)
+                    now_ms = int(time.time() * 1000)
+                    # Continuously keep live institutional FX spot basis aligned to Exness USDJPY!
+                    feed_jpy = STATE.venue_last_px.get("USDJPY", {}).get("HL") or (STATE.depth.get("USDJPY") or {}).get("mid") or 0.0
+                    if feed_jpy > 50 and abs(mid_v - feed_jpy) < feed_jpy * 0.03:
+                        cur_jb = STATE.exness_basis.get("USDJPY")
+                        if not cur_jb or cur_jb.get("src") == "spot_auto":
+                            STATE.exness_basis["USDJPY"] = {
+                                "offset": round(mid_v - feed_jpy, 4),
+                                "src": "spot_auto",
+                                "exness_px": round(mid_v, 3),
+                                "feed_px": round(feed_jpy, 3),
+                                "ts": now_ms,
+                            }
+                    # Emit directional institutional tick-flow ONLY on actual price changes (uptick=buy, downtick=sell)
+                    if last_mid > 0 and mid_v != last_mid:
+                        dp = abs(mid_v - last_mid)
+                        is_sell = mid_v < last_mid
+                        # Scale synthetic notional smoothly by pip displacement (0.001 yen -> ~15 units = ~$2.4k flow)
+                        qty = max(5.0, min(200.0, (dp / 0.001) * 15.0))
+                        STATE.ingest_live_trade("USDJPY", mid_v, qty, is_sell, now_ms, "GMO-FX")
+                    last_mid = mid_v
+        except Exception:
+            STATE.ws_venues.discard("GMO-FX")
+            await asyncio.sleep(5)
+
+
+async def fxssi_sentiment_loop():
+    """Polls 9-broker real FX retail positioning (OANDA, Dukascopy, MyFxBook, XM, FXBlue, etc.) every 60s."""
+    sym_map = {"XAUUSD": "XAUUSDT", "USDJPY": "USDJPY", "BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT"}
+    while True:
+        try:
+            async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowFXSSI/1.0"}) as session:
+                d = await fetch_json(session, "https://c.fxssi.com/api/current-ratios", timeout=6.0)
+                pairs = d.get("pairs") if isinstance(d, dict) else None
+                if isinstance(pairs, dict):
+                    now_ms = int(time.time() * 1000)
+                    for fk, sym in sym_map.items():
+                        row = pairs.get(fk)
+                        if isinstance(row, dict) and row.get("average") is not None:
+                            avg_l = float(row["average"])
+                            brokers = {k: float(v) for k, v in row.items() if k not in ("average", "oip") and str(v).replace(".", "", 1).isdigit()}
+                            STATE.retail_sentiment[sym] = {
+                                "long_pct": round(avg_l, 1),
+                                "short_pct": round(100.0 - avg_l, 1),
+                                "oanda_long": brokers.get("ftroanda"),
+                                "duka_long": brokers.get("dukscopy"),
+                                "brokers": len(brokers),
+                                "ts": now_ms,
+                            }
+        except Exception:
+            pass
+        await asyncio.sleep(60.0)
 
 
 async def ws_hyperliquid():
@@ -1167,6 +1272,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(ws_bybit()),
         asyncio.create_task(ws_hyperliquid()),
         asyncio.create_task(ws_coinbase()),
+        asyncio.create_task(ws_gmo_fx()),
+        asyncio.create_task(fxssi_sentiment_loop()),
         asyncio.create_task(ws_depth_bnp()),
         asyncio.create_task(ws_depth_byb()),
         asyncio.create_task(ws_depth_hl()),
@@ -1216,21 +1323,49 @@ async def api_klines(
     if STATE.http_session is None or STATE.http_session.closed:
         STATE.http_session = aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"})
     if SYMBOLS[sym].get("kline_src") == "hl":
-        end_ms = int(now * 1000)
-        start_ms = end_ms - lim * TF_MS[tf] - TF_MS[tf] * 5
-        hl_cs = await fetch_json(
-            STATE.http_session, "https://api.hyperliquid.xyz/info", "POST",
-            {"type": "candleSnapshot", "req": {"coin": SYMBOLS[sym]["hl"], "interval": tf, "startTime": start_ms, "endTime": end_ms}},
-            timeout=5.5,
-        )
-        if isinstance(hl_cs, list) and hl_cs:
-            data = [
-                [int(x["t"]), str(x["o"]), str(x["h"]), str(x["l"]), str(x["c"]), str(x["v"]),
-                 int(x["T"]), str(float(x["v"]) * float(x["c"])), int(x.get("n", 0)), str(float(x["v"]) * 0.5), str(float(x["v"]) * float(x["c"]) * 0.5), "0"]
-                for x in hl_cs[-lim:]
-            ]
-        else:
-            data = None
+        data = None
+        # For USDJPY 1m/5m/15m/1h, prefer crisp institutional 0.001-yen GMO Coin FX klines (zero thin-perp flat bars!)
+        gmo_iv = {"1m": "1min", "5m": "5min", "15m": "15min", "1h": "1hour"}.get(tf)
+        if sym == "USDJPY" and gmo_iv:
+            from datetime import datetime, timedelta, timezone
+            now_jst = datetime.now(timezone.utc) + timedelta(hours=9)
+            dates = [(now_jst - timedelta(days=k)).strftime("%Y%m%d") for k in (2, 1, 0)]
+            gmo_res = await asyncio.gather(*[
+                fetch_json(STATE.http_session, f"https://forex-api.coin.z.com/public/v1/klines?symbol=USD_JPY&priceType=BID&interval={gmo_iv}&date={dt}", timeout=4.0)
+                for dt in dates
+            ], return_exceptions=True)
+            rows_all = []
+            for gr in gmo_res:
+                if isinstance(gr, dict) and isinstance(gr.get("data"), list):
+                    rows_all.extend(gr["data"])
+            if rows_all:
+                seen_t = {}
+                for x in rows_all:
+                    seen_t[int(x["openTime"])] = x
+                # Align GMO spot candles into chart feed space (subtract live spot offset so frontend exOff restores exact Exness price!)
+                off_j = STATE.get_exness_offset("USDJPY")
+                tf_ms_v = TF_MS[tf]
+                sorted_rows = [seen_t[k] for k in sorted(seen_t.keys())][-lim:]
+                data = [
+                    [int(x["openTime"]), f"{float(x['open'])-off_j:.4f}", f"{float(x['high'])-off_j:.4f}",
+                     f"{float(x['low'])-off_j:.4f}", f"{float(x['close'])-off_j:.4f}", "100",
+                     int(x["openTime"]) + tf_ms_v - 1, "16000", 10, "50", "8000", "0"]
+                    for x in sorted_rows
+                ]
+        if not data:
+            end_ms = int(now * 1000)
+            start_ms = end_ms - lim * TF_MS[tf] - TF_MS[tf] * 5
+            hl_cs = await fetch_json(
+                STATE.http_session, "https://api.hyperliquid.xyz/info", "POST",
+                {"type": "candleSnapshot", "req": {"coin": SYMBOLS[sym]["hl"], "interval": tf, "startTime": start_ms, "endTime": end_ms}},
+                timeout=5.5,
+            )
+            if isinstance(hl_cs, list) and hl_cs:
+                data = [
+                    [int(x["t"]), str(x["o"]), str(x["h"]), str(x["l"]), str(x["c"]), str(x["v"]),
+                     int(x["T"]), str(float(x["v"]) * float(x["c"])), int(x.get("n", 0)), str(float(x["v"]) * 0.5), str(float(x["v"]) * float(x["c"]) * 0.5), "0"]
+                    for x in hl_cs[-lim:]
+                ]
     else:
         base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
         q_sym = SYMBOLS[sym].get("bn_spot", sym) if s_key == "spot" else sym
@@ -1259,6 +1394,7 @@ def build_status_ram(sym: str) -> dict:
         "backfill_busy": sym in STATE.backfill_busy,
         "backfill_last": STATE.backfill_status.get(sym),
         "exness_basis": STATE.exness_basis,
+        "retail_sentiment": STATE.retail_sentiment.get(sym),
     }
 
 

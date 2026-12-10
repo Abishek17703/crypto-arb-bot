@@ -330,8 +330,11 @@ function updateBadge() {
   if (S.backendOnline) {
     pill.className = "";
     const fastTag = S.depth.ws_fast ? " · 100ms WS" : "";
-    pill.textContent = `REC · ${bk} BOOKS${fastTag} · ${ws} WS · ${S.heatmapRecMins}m BK`;
-    pill.title = `Local Recorder Active\nBooks (${bk}): ${S.depth.venues.join(", ")}\nLive Trade WS (${ws}): ${S.wsVenues.join(", ")}\nRecorded Real Heatmap History: ${S.heatmapRecMins} min`;
+    const rs = S.retailSentiment;
+    const sentTag = (rs && isFinite(rs.long_pct)) ? ` · CROWD ${rs.long_pct}%L` : "";
+    pill.textContent = `REC · ${bk} BOOKS${fastTag} · ${ws} WS${sentTag}`;
+    const sentTip = (rs && isFinite(rs.long_pct)) ? `\n9-Broker FXSSI Retail Positioning: ${rs.long_pct}% Long / ${rs.short_pct}% Short (OANDA: ${rs.oanda_long ?? "--"}%L, Dukascopy: ${rs.duka_long ?? "--"}%L)` : "";
+    pill.title = `Local Recorder Active\nBooks (${bk}): ${S.depth.venues.join(", ")}\nLive Trade WS (${ws}): ${S.wsVenues.join(", ")}\nRecorded Real Heatmap History: ${S.heatmapRecMins} min${sentTip}`;
   } else {
     pill.className = "direct";
     pill.textContent = `DIRECT · ${bk} BOOKS · ${ws} WS`;
@@ -353,6 +356,7 @@ function applyBundlePayload(bd, sym, tf, bars, nowMs, resetPan) {
   const st = bd.status || {}, fp = bd.footprints || {}, hm = bd.heatmap || {};
   S.backendOnline = true;
   S.wsVenues = st.ws_venues || [];
+  S.retailSentiment = st.retail_sentiment || null;
   if (st.exness_basis && typeof st.exness_basis === "object") {
     for (const [k, info] of Object.entries(st.exness_basis)) {
       if (info && isFinite(info.offset) && !S.exnessManual[k]) {
