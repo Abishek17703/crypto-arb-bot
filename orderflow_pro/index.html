@@ -204,6 +204,11 @@
     <input id="slIn" type="number" step="any" value="" placeholder="Stop">
   </div>
   <span id="rrPill">R:R --</span>
+  <div class="tp-wrap" title="Enter current Exness price to dynamically align all chart prices to Exness">
+    <label for="exPxIn" style="color:#fde047">EX</label>
+    <input id="exPxIn" type="number" step="any" value="" placeholder="Exness px" style="width:76px;border-color:#713f12">
+    <button id="exClrBtn" title="Reset Exness price offset" style="background:#1e293b;color:#94a3b8;border:none;border-radius:3px;padding:2px 5px;cursor:pointer;font-size:10px">↺</button>
+  </div>
   <span class="dot" id="dot"></span>
   <span id="px">--</span>
   <span id="exchPill" title="Real-time data feed status">CONNECTING...</span>
@@ -266,6 +271,8 @@ const S = {
   zoomX: 1.0, zoomY: 1.0, panX: 0, panY: 0, lastPriceSpan: 100,
   smoothMinP: null, smoothMaxP: null, baseCenter: null, baseSpan: null, dataVer: 0, heatTexKey: "",
   wallFilter: "both",
+  exnessOffsets: {},
+  exnessManual: {},
   mouseX: -1, mouseY: -1,
   dragMode: null, dragStartX: 0, dragStartY: 0, panStartX: 0, panStartY: 0, zoomYStart: 1.0,
   targetsByCoin: {}
@@ -286,12 +293,17 @@ function scheduleRenderThrottled(ms = 250) {
   throttleTimer = setTimeout(() => { throttleTimer = null; scheduleRender(); }, ms);
 }
 
-function fmtP(p, sym = S.sym) {
+function exOff(sym = S.sym) {
+  const v = S.exnessOffsets && S.exnessOffsets[sym];
+  return (typeof v === "number" && isFinite(v)) ? v : 0;
+}
+function fmtP(p, sym = S.sym, raw = false) {
   if (!isFinite(p)) return "--";
-  if (sym === "UNIUSDT") return p.toFixed(3);
-  if (sym === "AAVEUSDT" || sym === "BNBUSDT") return p.toFixed(2);
-  if (sym === "BTCUSDT") return p.toFixed(1);
-  return p.toFixed(2);
+  const v = raw ? p : (p + exOff(sym));
+  if (sym === "UNIUSDT") return v.toFixed(3);
+  if (sym === "AAVEUSDT" || sym === "BNBUSDT") return v.toFixed(2);
+  if (sym === "BTCUSDT") return v.toFixed(1);
+  return v.toFixed(2);
 }
 function fmtK(v) {
   if (!isFinite(v)) return "0";
@@ -348,6 +360,14 @@ function applyBundlePayload(bd, sym, tf, bars, nowMs, resetPan) {
   const st = bd.status || {}, fp = bd.footprints || {}, hm = bd.heatmap || {};
   S.backendOnline = true;
   S.wsVenues = st.ws_venues || [];
+  if (st.exness_basis && typeof st.exness_basis === "object") {
+    for (const [k, info] of Object.entries(st.exness_basis)) {
+      if (info && isFinite(info.offset) && !S.exnessManual[k]) {
+        S.exnessOffsets[k] = Number(info.offset);
+      }
+    }
+    syncExnessInput();
+  }
   S.heatmapRecMins = hm.recorded_mins || 0;
   S.heatmapBookStep = hm.book_step || 2;
   if (hm.live_depth && hm.live_depth.mid) S.depth = hm.live_depth;
@@ -748,17 +768,21 @@ function analyzeFootprintRows(rows) {
 function drawTargetOverlay(W, H, padL, padT, chartW, chartH, yP, curP) {
   const pill = document.getElementById("rrPill");
   const cfg = S.targetsByCoin[S.sym] || {};
-  const tp = parseFloat(cfg.tp);
-  const sl = parseFloat(cfg.sl);
-  if (!isFinite(tp) || !isFinite(curP) || curP <= 0) {
+  const off = exOff(S.sym);
+  const tpDisp = parseFloat(cfg.tp);
+  const slDisp = parseFloat(cfg.sl);
+  const curDisp = curP + off;
+  const tp = tpDisp - off;
+  const sl = slDisp - off;
+  if (!isFinite(tpDisp) || !isFinite(curDisp) || curDisp <= 0) {
     pill.textContent = "R:R --";
     pill.style.color = "#a3a3a3";
     return;
   }
-  const tpPct = ((tp - curP) / curP) * 100;
+  const tpPct = ((tpDisp - curDisp) / curDisp) * 100;
   let pillTxt = `TP ${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(2)}%`;
-  if (isFinite(sl) && sl > 0 && Math.abs(curP - sl) > 1e-9) {
-    const rr = Math.abs(tp - curP) / Math.abs(curP - sl);
+  if (isFinite(slDisp) && slDisp > 0 && Math.abs(curDisp - slDisp) > 1e-9) {
+    const rr = Math.abs(tpDisp - curDisp) / Math.abs(curDisp - slDisp);
     pillTxt = `R:R ${rr.toFixed(2)} · ${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(1)}%`;
     pill.style.color = rr >= 2 ? "#34d399" : (rr >= 1 ? "#fbbf24" : "#fb7185");
   } else {
@@ -781,10 +805,10 @@ function drawTargetOverlay(W, H, padL, padT, chartW, chartH, yP, curP) {
     ctx.fillText(`TP ${fmtP(tp)} (${tpPct >= 0 ? "+" : ""}${tpPct.toFixed(1)}%)`, padL + 10, yTp + 3);
     ctx.restore();
   }
-  if (isFinite(sl) && sl > 0) {
+  if (isFinite(slDisp) && slDisp > 0) {
     const ySl = yP(sl);
     if (ySl >= padT && ySl <= padT + chartH) {
-      const slPct = ((sl - curP) / curP) * 100;
+      const slPct = ((slDisp - curDisp) / curDisp) * 100;
       ctx.save();
       ctx.strokeStyle = "#fb7185";
       ctx.lineWidth = 1.2;
@@ -2392,9 +2416,46 @@ function reloadFeed() {
 
 const tpIn = document.getElementById("tpIn");
 const slIn = document.getElementById("slIn");
+const exPxIn = document.getElementById("exPxIn");
+const exClrBtn = document.getElementById("exClrBtn");
+function syncExnessInput() {
+  if (!exPxIn) return;
+  const off = exOff(S.sym);
+  exPxIn.value = "";
+  exPxIn.placeholder = Math.abs(off) >= 0.01 ? `EX ${off >= 0 ? "+" : ""}${off.toFixed(2)}` : "Exness px";
+}
+async function applyExnessPx() {
+  if (!exPxIn) return;
+  const val = parseFloat(exPxIn.value);
+  if (!isFinite(val) || val <= 0) return;
+  const feedPx = S.bars.length ? S.bars[S.bars.length - 1].c : (S.depth.mid || 0);
+  if (feedPx <= 0) return;
+  const off = val - feedPx;
+  S.exnessOffsets[S.sym] = off;
+  S.exnessManual[S.sym] = true;
+  savePrefs();
+  syncExnessInput();
+  if (S.bars.length) document.getElementById("px").textContent = fmtP(S.bars[S.bars.length - 1].c);
+  scheduleRender();
+  if (S.mode === "exness") renderExnessUI();
+  try { await jget(`${API_BASE}/api/exness-basis?sym=${S.sym}&exness_px=${val}&src=manual`, { method: "POST" }, 4000); } catch (_) {}
+}
+exPxIn?.addEventListener("change", applyExnessPx);
+exPxIn?.addEventListener("keydown", e => { if (e.key === "Enter") { applyExnessPx(); exPxIn.blur(); } });
+exClrBtn?.addEventListener("click", async () => {
+  delete S.exnessOffsets[S.sym];
+  delete S.exnessManual[S.sym];
+  savePrefs();
+  syncExnessInput();
+  if (S.bars.length) document.getElementById("px").textContent = fmtP(S.bars[S.bars.length - 1].c);
+  scheduleRender();
+  if (S.mode === "exness") renderExnessUI();
+  try { await jget(`${API_BASE}/api/exness-basis?sym=${S.sym}&exness_px=0`, { method: "POST" }, 4000); } catch (_) {}
+});
 function syncTargetInputs() {
   const cfg = S.targetsByCoin[S.sym] || { tp: "", sl: "" };
   tpIn.value = cfg.tp ?? ""; slIn.value = cfg.sl ?? "";
+  syncExnessInput();
 }
 function saveTargetInputs() {
   S.targetsByCoin[S.sym] = {
@@ -2752,7 +2813,10 @@ function renderExnessUI() {
     exnessView.innerHTML = `<div style="color:#64748b;padding:24px;font-size:13px">Loading...</div>`;
     return;
   }
-  const fPx = (sym, p) => sym === "BTCUSDT" ? Number(p).toFixed(1) : Number(p).toFixed(2);
+  const fPx = (sym, p) => {
+    const v = Number(p) + exOff(sym);
+    return sym === "BTCUSDT" ? v.toFixed(1) : v.toFixed(2);
+  };
   const sigCards = (d.signals || []).map((s, idx) => {
     const isSell = s.side === "SELL", isBuy = s.side === "BUY";
     const statusBg = s.actionable ? (isSell ? "#7f1d1d" : "#064e3b") : "#1e293b";
@@ -2889,6 +2953,7 @@ function savePrefs() {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
       mode: S.mode, sym: S.sym, tf: S.tf, wallFilter: S.wallFilter,
       showWhales: S.showWhales, targetsByCoin: S.targetsByCoin, risk: SC.risk,
+      exnessOffsets: S.exnessOffsets, exnessManual: S.exnessManual,
     }));
   } catch (_) {}
 }
@@ -2902,6 +2967,8 @@ function loadPrefs() {
     if (p.wallFilter && ["both", "buy", "sell"].includes(p.wallFilter)) S.wallFilter = p.wallFilter;
     if (typeof p.showWhales === "boolean") S.showWhales = p.showWhales;
     if (p.targetsByCoin && typeof p.targetsByCoin === "object") S.targetsByCoin = p.targetsByCoin;
+    if (p.exnessOffsets && typeof p.exnessOffsets === "object") S.exnessOffsets = p.exnessOffsets;
+    if (p.exnessManual && typeof p.exnessManual === "object") S.exnessManual = p.exnessManual;
     if (isFinite(p.risk) && p.risk >= 1) SC.risk = p.risk;
   } catch (_) {}
   document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("active", b.dataset.mode === S.mode));

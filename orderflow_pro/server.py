@@ -190,6 +190,9 @@ class RecorderState:
         self.last_scalp_bar: Dict[str, int] = {}
         self.exness_last_sig: Dict[str, str] = {}
         self.exness_cache: Tuple[float, dict] = (0.0, {})
+        # Dynamic Exness price basis offsets: sym -> {"offset": float, "src": str, "ts": int}
+        self.exness_basis: Dict[str, dict] = {}
+        self.last_spot_xau_ts: float = 0.0
         # Active backfill lock per symbol
         self.backfill_busy: Set[str] = set()
         self.backfill_status: Dict[str, dict] = {}
@@ -1186,6 +1189,7 @@ def build_status_ram(sym: str) -> dict:
         "book_snapshots_saved": STATE.book_snapshot_count,
         "backfill_busy": sym in STATE.backfill_busy,
         "backfill_last": STATE.backfill_status.get(sym),
+        "exness_basis": STATE.exness_basis,
     }
 
 
@@ -1852,6 +1856,26 @@ async def scanner_watcher_loop():
                     })
             # 5. Check Exness BTC/ETH Orderflow+Heatmap signals & Risk-Free Pyramiding triggers every 15s
             if sec_into_min % 15 < 5:
+                # Auto-refresh live Spot XAU/USD basis every 20s unless user/MT5 set a manual override recently
+                cur_xau_b = STATE.exness_basis.get("XAUUSDT")
+                if (now - STATE.last_spot_xau_ts >= 20) and (not cur_xau_b or cur_xau_b.get("src") == "spot_auto" or (int(now * 1000) - cur_xau_b.get("ts", 0)) > 12 * 3600_000):
+                    STATE.last_spot_xau_ts = now
+                    try:
+                        async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowSpotXAU/1.0"}) as s_xau:
+                            gx = await fetch_json(s_xau, "https://api.gold-api.com/price/XAU", timeout=4.0)
+                        if isinstance(gx, dict) and gx.get("price"):
+                            spot_px = float(gx["price"])
+                            feed_px = STATE.venue_last_px.get("XAUUSDT", {}).get("BN-P") or (STATE.depth.get("XAUUSDT") or {}).get("mid") or 0.0
+                            if spot_px > 1000 and feed_px > 1000 and abs(spot_px - feed_px) < feed_px * 0.05:
+                                STATE.exness_basis["XAUUSDT"] = {
+                                    "offset": round(spot_px - feed_px, 4),
+                                    "src": "spot_auto",
+                                    "exness_px": spot_px,
+                                    "feed_px": feed_px,
+                                    "ts": int(time.time() * 1000),
+                                }
+                    except Exception:
+                        pass
                 ex_res = await evaluate_exness_bot(risk_inr=550.0, inr_rate=104.0, force=False)
                 ex_events = []
                 should_beep = False
@@ -2408,6 +2432,43 @@ async def api_exness_delete(pos_id: int):
     STATE.db.commit()
     STATE.exness_cache = (0.0, {})
     return {"ok": True}
+
+
+@app.get("/api/exness-basis")
+async def api_get_exness_basis():
+    return {"ok": True, "basis": STATE.exness_basis}
+
+
+@app.post("/api/exness-basis")
+async def api_set_exness_basis(
+    sym: str = Query(...),
+    exness_px: float = Query(0.0),
+    src: str = Query("manual"),
+):
+    s = sym.upper()
+    if s not in SYMBOLS:
+        return JSONResponse({"ok": False, "error": "invalid sym"}, status_code=400)
+    if exness_px <= 0:
+        STATE.exness_basis.pop(s, None)
+        STATE.last_spot_xau_ts = 0.0
+        return {"ok": True, "basis": STATE.exness_basis}
+    feed_px = STATE.venue_last_px.get(s, {}).get("BN-P") or (STATE.depth.get(s) or {}).get("mid") or 0.0
+    if feed_px <= 0:
+        async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowBasis/1.0"}) as session:
+            tk = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/ticker/price?symbol={s}", timeout=4.0)
+        if isinstance(tk, dict) and tk.get("price"):
+            feed_px = float(tk["price"])
+    if feed_px <= 0:
+        return JSONResponse({"ok": False, "error": "feed price unavailable"}, status_code=503)
+    off = round(float(exness_px) - feed_px, 6)
+    STATE.exness_basis[s] = {
+        "offset": off,
+        "src": src[:16],
+        "exness_px": float(exness_px),
+        "feed_px": feed_px,
+        "ts": int(time.time() * 1000),
+    }
+    return {"ok": True, "sym": s, "offset": off, "basis": STATE.exness_basis}
 
 
 @app.websocket("/ws/scanner")
