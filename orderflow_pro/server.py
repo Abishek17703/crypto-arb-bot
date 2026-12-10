@@ -36,8 +36,8 @@ SYMBOLS = {
     },
     "XAUUSDT": {
         "coin": "XAU", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
-        "okx": "XAU-USDT-SWAP", "okx_ct": 0.001, "cb": None, "krk": "PAXGUSD", "hl": "PAXG",
-        "bn_spot": "PAXGUSDT",
+        "okx": "XAU-USDT-SWAP", "okx_ct": 0.001, "cb": "PAXG-USD", "krk": "PAXGUSD", "hl": "PAXG",
+        "bn_spot": "PAXGUSDT", "gate": "XAU_USDT", "gate_ct": 0.0001,
     },
     "BNBUSDT": {
         "coin": "BNB", "base_step": 0.25, "book_step": 0.5, "whale_usd": 50000.0,
@@ -721,7 +721,33 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
                 store("OKX", [[float(r[0]), float(r[0]) * float(r[1]) * ct] for r in dt[0]["bids"]],
                       [[float(r[0]), float(r[0]) * float(r[1]) * ct] for r in dt[0]["asks"]])
 
-        tasks.extend([get_bns(), get_cb(), get_krk(), get_okx()])
+        async def get_gate():
+            g_sym = cfg.get("gate")
+            if not g_sym:
+                return
+            d = await fetch_json(session, f"https://api.gateio.ws/api/v4/futures/usdt/order_book?contract={g_sym}&limit=100", timeout=4.0)
+            if isinstance(d, dict) and d.get("bids") and d.get("asks"):
+                ct = cfg.get("gate_ct", 0.0001)
+                store("GATE", [[float(r["p"]), float(r["p"]) * float(r["s"]) * ct] for r in d["bids"]],
+                      [[float(r["p"]), float(r["p"]) * float(r["s"]) * ct] for r in d["asks"]])
+
+        async def get_gold_extras():
+            if sym != "XAUUSDT":
+                return
+            d1, d2 = await asyncio.gather(
+                fetch_json(session, "https://fapi.binance.com/fapi/v1/depth?symbol=PAXGUSDT&limit=500", timeout=4.0),
+                fetch_json(session, "https://api.bybit.com/v5/market/orderbook?category=linear&symbol=XAUTUSDT&limit=200", timeout=4.0),
+                return_exceptions=True,
+            )
+            if isinstance(d1, dict) and d1.get("bids") and d1.get("asks"):
+                store("BN-PG", [[float(p), float(p) * float(q)] for p, q in d1["bids"]],
+                      [[float(p), float(p) * float(q)] for p, q in d1["asks"]])
+            res2 = d2.get("result") if isinstance(d2, dict) else None
+            if res2 and res2.get("b") and res2.get("a"):
+                store("BYB-XT", [[float(p), float(p) * float(q)] for p, q in res2["b"]],
+                      [[float(p), float(p) * float(q)] for p, q in res2["a"]])
+
+        tasks.extend([get_bns(), get_cb(), get_krk(), get_okx(), get_gate(), get_gold_extras()])
 
     await asyncio.gather(*tasks, return_exceptions=True)
     STATE.rebuild_depth(sym)
