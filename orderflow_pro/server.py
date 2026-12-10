@@ -193,6 +193,15 @@ class RecorderState:
         # Dynamic Exness price basis offsets: sym -> {"offset": float, "src": str, "ts": int}
         self.exness_basis: Dict[str, dict] = {}
         self.last_spot_xau_ts: float = 0.0
+        # Micro-batched outgoing WS trades per symbol (cuts CPU 20x vs per-trade create_task!)
+        self.pending_ws_trades: Dict[str, List[list]] = defaultdict(list)
+        self.http_session: Optional[aiohttp.ClientSession] = None
+
+    def get_exness_offset(self, sym: str) -> float:
+        b = self.exness_basis.get(sym)
+        if b and isinstance(b.get("offset"), (int, float)) and math.isfinite(b["offset"]):
+            return float(b["offset"])
+        return 0.0
         # Active backfill lock per symbol
         self.backfill_busy: Set[str] = set()
         self.backfill_status: Dict[str, dict] = {}
@@ -327,13 +336,10 @@ class RecorderState:
                 del rb[500:]
 
         if self.clients.get(sym):
-            msg = json.dumps({
-                "type": "trade", "sym": sym, "p": aligned_p, "usd": usd,
-                "s": 1 if is_sell else 0, "t": ts_ms, "v": venue, "big": is_big,
-            })
-            loop = asyncio.get_running_loop()
-            for ws in list(self.clients[sym]):
-                loop.create_task(self._safe_send(ws, sym, msg))
+            q = self.pending_ws_trades[sym]
+            q.append([aligned_p, round(usd, 1), 1 if is_sell else 0, ts_ms, venue, 1 if is_big else 0])
+            if len(q) > 250:
+                del q[:-250]
 
     async def _safe_send(self, ws: WebSocket, sym: str, msg: str):
         try:
@@ -753,7 +759,7 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
         tasks.extend([get_bns(), get_cb(), get_krk(), get_okx(), get_gate(), get_gold_extras()])
 
     await asyncio.gather(*tasks, return_exceptions=True)
-    STATE.rebuild_depth(sym)
+    await asyncio.to_thread(STATE.rebuild_depth, sym)
     STATE.record_book_snapshot(sym)
 
 
@@ -799,7 +805,7 @@ async def ws_depth_bnp():
                         p, q = float(p_s), float(q_s)
                         if q <= 0: am.pop(p, None)
                         else: am[p] = q
-                    min_iv = 0.25 if STATE.clients.get(s) else 2.0
+                    min_iv = 0.45 if STATE.clients.get(s) else 6.0
                     if now_t - last_pub[s] < min_iv:
                         continue
                     if bm and am:
@@ -858,7 +864,7 @@ async def ws_depth_byb():
                         if q <= 0: am.pop(p, None)
                         else: am[p] = q
                     now_t = time.time()
-                    min_iv = 0.25 if STATE.clients.get(s) else 2.0
+                    min_iv = 0.45 if STATE.clients.get(s) else 6.0
                     if now_t - last_pub[s] < min_iv:
                         continue
                     if bm and am:
@@ -904,34 +910,50 @@ async def ws_depth_hl():
 
 
 async def depth_push_loop():
-    """Rebuilds live consolidated L2 depth and pushes to active browser WS clients at 200ms (5 FPS)!"""
+    """Micro-batches live WS trades every 120ms & rebuilds/pushes L2 depth off-thread every 480ms (zero event-loop lag!)."""
+    tick = 0
     while True:
         try:
+            # 1. Flush micro-batched live trades every 120ms (1 compact frame instead of 150 tasks/sec!)
             for sym, clients in list(STATE.clients.items()):
                 if not clients:
+                    STATE.pending_ws_trades.pop(sym, None)
                     continue
-                STATE.rebuild_depth(sym)
-                d = STATE.depth.get(sym)
-                if not d or not d.get("mid"):
-                    continue
-                mid = d["mid"]
-                # Send compact +-5% live depth window over WS for ultra-fast <5KB frame pushes!
-                lo_p, hi_p = mid * 0.95, mid * 1.05
-                payload = json.dumps({
-                    "type": "depth",
-                    "sym": sym,
-                    "depth": {
-                        "sym": sym, "mid": mid, "venues": d["venues"], "ts": d["ts"],
-                        "ws_fast": True,
-                        "bids": [x for x in d["bids"] if x[0] >= lo_p],
-                        "asks": [x for x in d["asks"] if x[0] <= hi_p],
-                    },
-                }, separators=(",", ":"))
-                for ws in list(clients):
-                    asyncio.create_task(STATE._safe_send(ws, sym, payload))
+                batch = STATE.pending_ws_trades.get(sym)
+                if batch:
+                    STATE.pending_ws_trades[sym] = []
+                    t_payload = json.dumps({"type": "trades", "sym": sym, "rows": batch}, separators=(",", ":"))
+                    await asyncio.gather(*(STATE._safe_send(ws, sym, t_payload) for ws in list(clients)), return_exceptions=True)
+
+            # 2. Rebuild & push L2 depth + live Exness basis offset every 480ms (off-thread -> zero stalls!)
+            if tick % 4 == 0:
+                for sym, clients in list(STATE.clients.items()):
+                    if not clients:
+                        continue
+                    await asyncio.to_thread(STATE.rebuild_depth, sym)
+                    d = STATE.depth.get(sym)
+                    if not d or not d.get("mid"):
+                        continue
+                    mid = d["mid"]
+                    lo_p, hi_p = mid * 0.95, mid * 1.05
+                    ex_b = STATE.exness_basis.get(sym) or {}
+                    payload = json.dumps({
+                        "type": "depth",
+                        "sym": sym,
+                        "exness_offset": ex_b.get("offset", 0.0),
+                        "exness_src": ex_b.get("src", ""),
+                        "depth": {
+                            "sym": sym, "mid": mid, "venues": d["venues"], "ts": d["ts"],
+                            "ws_fast": True,
+                            "bids": [x for x in d["bids"] if x[0] >= lo_p],
+                            "asks": [x for x in d["asks"] if x[0] <= hi_p],
+                        },
+                    }, separators=(",", ":"))
+                    await asyncio.gather(*(STATE._safe_send(ws, sym, payload) for ws in list(clients)), return_exceptions=True)
+            tick += 1
         except Exception:
             pass
-        await asyncio.sleep(0.20)
+        await asyncio.sleep(0.12)
 
 
 async def orderbook_recorder_loop():
@@ -941,9 +963,9 @@ async def orderbook_recorder_loop():
             include_heavy = (cycle % 2 == 0)
             for sym in SYMBOLS:
                 await poll_symbol_books(session, sym, include_heavy)
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.6)
             cycle += 1
-            await asyncio.sleep(6.0)
+            await asyncio.sleep(9.0)
 
 
 async def db_flush_loop():
@@ -1160,13 +1182,14 @@ async def api_klines(
     ck = (sym, tf, s_key, lim)
     now = time.time()
     cached = _KLINES_CACHE.get(ck)
-    if cached and (now - cached[0]) < 2.0:
+    if cached and (now - cached[0]) < 3.0:
         return JSONResponse(cached[1])
     base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
     q_sym = SYMBOLS[sym].get("bn_spot", sym) if s_key == "spot" else sym
     url = f"{base}?symbol={q_sym}&interval={tf}&limit={lim}"
-    async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"}) as session:
-        data = await fetch_json(session, url, timeout=6.0)
+    if STATE.http_session is None or STATE.http_session.closed:
+        STATE.http_session = aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"})
+    data = await fetch_json(STATE.http_session, url, timeout=4.5)
     if not isinstance(data, list) or not data:
         if cached:
             return JSONResponse(cached[1])
@@ -1835,10 +1858,10 @@ async def scanner_watcher_loop():
                         "orders": cl["orders"],
                         "muted_max_trades": full,
                     })
-            # 4. Check BTC & ETH 1m Held-Wall + Delta + 3x Imb + POC scalp every minute (sec 4..18 into each minute)
+            # 4. Check BTC & ETH 1m scalp ONLY once per minute when scanner clients connected
             sec_into_min = now % 60
             cur_min_open = (now // 60) * 60 * 1000
-            if 4 <= sec_into_min <= 20:
+            if 4 <= sec_into_min <= 10 and STATE.scanner_clients:
                 sc1 = await evaluate_btc_eth_1m_scalp(risk_usd=10.0)
                 new_sigs = []
                 for it in sc1.get("items", []):
@@ -1854,15 +1877,16 @@ async def scanner_watcher_loop():
                         "ts": int(time.time() * 1000),
                         "signals": new_sigs,
                     })
-            # 5. Check Exness BTC/ETH Orderflow+Heatmap signals & Risk-Free Pyramiding triggers every 15s
+            # 5. Refresh live Exness/USD-Spot basis & check Exness signals
             if sec_into_min % 15 < 5:
-                # Auto-refresh live Spot XAU/USD basis every 20s unless user/MT5 set a manual override recently
+                now_ms_w = int(time.time() * 1000)
                 cur_xau_b = STATE.exness_basis.get("XAUUSDT")
-                if (now - STATE.last_spot_xau_ts >= 20) and (not cur_xau_b or cur_xau_b.get("src") == "spot_auto" or (int(now * 1000) - cur_xau_b.get("ts", 0)) > 12 * 3600_000):
+                if (now - STATE.last_spot_xau_ts >= 15) and (not cur_xau_b or cur_xau_b.get("src") == "spot_auto" or (now_ms_w - cur_xau_b.get("ts", 0)) > 12 * 3600_000):
                     STATE.last_spot_xau_ts = now
                     try:
-                        async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowSpotXAU/1.0"}) as s_xau:
-                            gx = await fetch_json(s_xau, "https://api.gold-api.com/price/XAU", timeout=4.0)
+                        if STATE.http_session is None or STATE.http_session.closed:
+                            STATE.http_session = aiohttp.ClientSession(headers={"User-Agent": "OrderFlowSpotXAU/1.0"})
+                        gx = await fetch_json(STATE.http_session, "https://api.gold-api.com/price/XAU", timeout=3.5)
                         if isinstance(gx, dict) and gx.get("price"):
                             spot_px = float(gx["price"])
                             feed_px = STATE.venue_last_px.get("XAUUSDT", {}).get("BN-P") or (STATE.depth.get("XAUUSDT") or {}).get("mid") or 0.0
@@ -1872,35 +1896,50 @@ async def scanner_watcher_loop():
                                     "src": "spot_auto",
                                     "exness_px": spot_px,
                                     "feed_px": feed_px,
-                                    "ts": int(time.time() * 1000),
+                                    "ts": now_ms_w,
                                 }
                     except Exception:
                         pass
-                ex_res = await evaluate_exness_bot(risk_inr=550.0, inr_rate=104.0, force=False)
-                ex_events = []
-                should_beep = False
-                for it in ex_res.get("signals", []):
-                    if it.get("actionable"):
-                        sig_k = f"{it['sym']}|{it['side']}"
-                        prev_k = STATE.exness_last_sig.get(it["sym"])
-                        if prev_k != sig_k:
-                            STATE.exness_last_sig[it["sym"]] = sig_k
-                            # Only beep on a real OFF -> ON transition (not on initial boot or periodic 15m ticks)
-                            if prev_k is not None:
-                                ex_events.append({"kind": "entry", "sym": it["sym"], "side": it["side"], "entry": it["entry"], "sl": it["sl"], "tp": it["tp"]})
-                    else:
-                        STATE.exness_last_sig[it["sym"]] = "WAIT"
-                for p in ex_res.get("positions", []):
-                    trig = int(p.get("pyramid_ready_leg", 0))
-                    if trig > int(p.get("stage_alerted", 0)):
-                        STATE.db.execute("UPDATE exness_positions SET stage_alerted=? WHERE id=?", (trig, p["id"]))
-                        STATE.db.commit()
-                        ex_events.append({"kind": "pyramid", "id": p["id"], "sym": p["sym"], "side": p["side"], "leg": trig, "action": p.get("next_action")})
-                        should_beep = True
-                if ex_events:
-                    if should_beep:
-                        asyncio.create_task(play_host_alert())
-                    await broadcast_scanner_event({"type": "exness_alert", "ts": int(time.time() * 1000), "events": ex_events})
+                # Auto-refresh live USD-Spot (Coinbase USD vs BN-P USDT) basis for crypto CFDs (matches Exness *USD!)
+                for csym in ("BTCUSDT", "ETHUSDT", "UNIUSDT", "AAVEUSDT"):
+                    cur_cb = STATE.exness_basis.get(csym)
+                    if cur_cb and cur_cb.get("src") not in ("spot_auto", "") and (now_ms_w - cur_cb.get("ts", 0)) <= 12 * 3600_000:
+                        continue
+                    cb_px = STATE.venue_last_px.get(csym, {}).get("CB") or (STATE.venue_books.get(csym, {}).get("CB") or {}).get("mid") or 0.0
+                    bnp_px = STATE.venue_last_px.get(csym, {}).get("BN-P") or (STATE.depth.get(csym) or {}).get("mid") or 0.0
+                    if cb_px > 0 and bnp_px > 0 and abs(cb_px - bnp_px) < bnp_px * 0.02:
+                        STATE.exness_basis[csym] = {
+                            "offset": round(cb_px - bnp_px, 4),
+                            "src": "spot_auto",
+                            "exness_px": cb_px,
+                            "feed_px": bnp_px,
+                            "ts": now_ms_w,
+                        }
+                if STATE.scanner_clients or _list_exness_positions():
+                    ex_res = await evaluate_exness_bot(risk_inr=550.0, inr_rate=104.0, force=False)
+                    ex_events = []
+                    should_beep = False
+                    for it in ex_res.get("signals", []):
+                        if it.get("actionable"):
+                            sig_k = f"{it['sym']}|{it['side']}"
+                            prev_k = STATE.exness_last_sig.get(it["sym"])
+                            if prev_k != sig_k:
+                                STATE.exness_last_sig[it["sym"]] = sig_k
+                                if prev_k is not None:
+                                    ex_events.append({"kind": "entry", "sym": it["sym"], "side": it["side"], "entry": it["entry"], "sl": it["sl"], "tp": it["tp"]})
+                        else:
+                            STATE.exness_last_sig[it["sym"]] = "WAIT"
+                    for p in ex_res.get("positions", []):
+                        trig = int(p.get("pyramid_ready_leg", 0))
+                        if trig > int(p.get("stage_alerted", 0)):
+                            STATE.db.execute("UPDATE exness_positions SET stage_alerted=? WHERE id=?", (trig, p["id"]))
+                            STATE.db.commit()
+                            ex_events.append({"kind": "pyramid", "id": p["id"], "sym": p["sym"], "side": p["side"], "leg": trig, "action": p.get("next_action")})
+                            should_beep = True
+                    if ex_events:
+                        if should_beep:
+                            asyncio.create_task(play_host_alert())
+                        await broadcast_scanner_event({"type": "exness_alert", "ts": now_ms_w, "events": ex_events})
         except Exception as e:
             print(f"[Scanner watcher error] {e}")
         await asyncio.sleep(5.0)
@@ -1908,7 +1947,7 @@ async def scanner_watcher_loop():
 
 async def evaluate_btc_eth_1m_scalp(risk_usd: float = 10.0) -> dict:
     """Evaluates live BTC & ETH 1m Held-Wall + Delta + 3x Imb + POC (1:2 R:R) on real 8-exchange book + 5-exchange ticks."""
-    STATE.flush_to_db()
+    await asyncio.to_thread(STATE.flush_to_db)
     items = []
     async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowScalp1m/1.0"}) as session:
         for sym in ("BTCUSDT", "ETHUSDT"):

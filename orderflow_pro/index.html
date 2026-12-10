@@ -648,10 +648,19 @@ function connectLiveWS(gen) {
       if (gen !== S.reqGen) return;
       try {
         const m = JSON.parse(ev.data);
-        if (m.type === "trade") {
+        if (m.type === "trades" && Array.isArray(m.rows)) {
+          for (const r of m.rows) ingestLiveTick(gen, r[0], r[1], !!r[2], r[3], r[4], !!r[5]);
+        } else if (m.type === "trade") {
           ingestLiveTick(gen, m.p, m.usd, !!m.s, m.t, m.v, !!m.big);
         } else if (m.type === "depth" && m.depth && m.depth.mid) {
           S.depth = m.depth;
+          if (typeof m.exness_offset === "number" && isFinite(m.exness_offset) && !S.exnessManual[S.sym]) {
+            if (Math.abs((S.exnessOffsets[S.sym] || 0) - m.exness_offset) > 0.001) {
+              S.exnessOffsets[S.sym] = m.exness_offset;
+              syncExnessInput();
+              if (S.bars.length) document.getElementById("px").textContent = fmtP(S.bars[S.bars.length - 1].c);
+            }
+          }
           if (S.mode === "heatmap") S.heatTexKey = "";
           if (!S.wsFastShown) { S.wsFastShown = true; updateBadge(); }
           scheduleRenderThrottled(120);
