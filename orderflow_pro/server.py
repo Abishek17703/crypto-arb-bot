@@ -48,8 +48,8 @@ SYMBOLS = {
     },
 }
 
-# Keep continuous 24/7 L2 depth WebSockets & book polling on all 4 core Exness markets
-HOT_SYMS = ("BTCUSDT", "XAUUSDT", "USDJPY", "ETHUSDT")
+# Keep continuous 24/7 L2 depth WebSockets on the 3 core Exness markets (ETH loads 9-venue depth on-demand when clicked, keeping t3.micro <15% CPU!)
+HOT_SYMS = ("BTCUSDT", "XAUUSDT", "USDJPY")
 
 TF_MS = {
     "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
@@ -1396,7 +1396,6 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(fxssi_sentiment_loop()),
         asyncio.create_task(ws_depth_bnp()),
         asyncio.create_task(ws_depth_byb()),
-        asyncio.create_task(ws_depth_okx()),
         asyncio.create_task(ws_depth_hl()),
         asyncio.create_task(ws_liquidations()),
         asyncio.create_task(depth_push_loop()),
