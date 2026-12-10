@@ -173,12 +173,10 @@
     <button data-wall="sell">SELL</button>
   </div>
   <div class="seg" id="coinSeg">
-    <button data-sym="ETHUSDT" class="active">ETH</button>
+    <button data-sym="XAUUSDT" class="active">XAU</button>
     <button data-sym="BTCUSDT">BTC</button>
-    <button data-sym="XAUUSDT">XAU</button>
-    <button data-sym="BNBUSDT">BNB</button>
-    <button data-sym="UNIUSDT">UNI</button>
-    <button data-sym="AAVEUSDT">AAVE</button>
+    <button data-sym="USDJPY">USDJPY</button>
+    <button data-sym="ETHUSDT">ETH</button>
   </div>
   <div class="seg" id="tfSeg">
     <button data-tf="1m">1m</button>
@@ -221,21 +219,17 @@
 const API_BASE = (location.protocol === "http:" || location.protocol === "https:") ? "" : "http://127.0.0.1:8765";
 
 const SYM_MAP = {
-  ETHUSDT:  { coin: "ETH",  whaleUsd: 150000, imbMinUsd: 25000, cb: "ETH-USD",  hl: "ETH" },
-  BTCUSDT:  { coin: "BTC",  whaleUsd: 250000, imbMinUsd: 40000, cb: "BTC-USD",  hl: "BTC" },
-  XAUUSDT:  { coin: "XAU",  whaleUsd: 150000, imbMinUsd: 25000, cb: "PAXG-USD", hl: "PAXG" },
-  BNBUSDT:  { coin: "BNB",  whaleUsd: 50000,  imbMinUsd: 10000, cb: null,       hl: "BNB" },
-  UNIUSDT:  { coin: "UNI",  whaleUsd: 30000,  imbMinUsd: 5000,  cb: "UNI-USD",  hl: "UNI" },
-  AAVEUSDT: { coin: "AAVE", whaleUsd: 30000,  imbMinUsd: 5000,  cb: "AAVE-USD", hl: "AAVE" }
+  XAUUSDT: { coin: "XAU", whaleUsd: 150000, imbMinUsd: 25000, cb: "PAXG-USD", hl: "xyz:GOLD" },
+  BTCUSDT: { coin: "BTC", whaleUsd: 250000, imbMinUsd: 40000, cb: "BTC-USD",  hl: "BTC" },
+  USDJPY:  { coin: "JPY", whaleUsd: 25000,  imbMinUsd: 5000,  cb: null,       hl: "xyz:JPY" },
+  ETHUSDT: { coin: "ETH", whaleUsd: 150000, imbMinUsd: 25000, cb: "ETH-USD",  hl: "ETH" }
 };
 
 const ROW_STEP = {
-  ETHUSDT:  { "1m": 0.5, "5m": 1, "15m": 2, "1h": 4, "4h": 8, "8h": 12, "12h": 18, "1d": 25 },
-  BTCUSDT:  { "1m": 10, "5m": 25, "15m": 50, "1h": 100, "4h": 250, "8h": 400, "12h": 600, "1d": 900 },
-  XAUUSDT:  { "1m": 0.5, "5m": 1, "15m": 2, "1h": 4, "4h": 8, "8h": 12, "12h": 18, "1d": 25 },
-  BNBUSDT:  { "1m": 0.25, "5m": 0.5, "15m": 1, "1h": 2, "4h": 4, "8h": 6, "12h": 10, "1d": 15 },
-  UNIUSDT:  { "1m": 0.002, "5m": 0.005, "15m": 0.01, "1h": 0.02, "4h": 0.05, "8h": 0.08, "12h": 0.12, "1d": 0.2 },
-  AAVEUSDT: { "1m": 0.05, "5m": 0.1, "15m": 0.25, "1h": 0.5, "4h": 1, "8h": 2, "12h": 3, "1d": 5 }
+  XAUUSDT: { "1m": 0.5, "5m": 1, "15m": 2, "1h": 4, "4h": 8, "8h": 12, "12h": 18, "1d": 25 },
+  BTCUSDT: { "1m": 10, "5m": 25, "15m": 50, "1h": 100, "4h": 250, "8h": 400, "12h": 600, "1d": 900 },
+  USDJPY:  { "1m": 0.02, "5m": 0.05, "15m": 0.10, "1h": 0.20, "4h": 0.40, "8h": 0.60, "12h": 0.80, "1d": 1.20 },
+  ETHUSDT: { "1m": 0.5, "5m": 1, "15m": 2, "1h": 4, "4h": 8, "8h": 12, "12h": 18, "1d": 25 }
 };
 
 const TF_MS = {
@@ -248,7 +242,7 @@ const S = {
   loading: true,
   backendOnline: false,
   mode: "footprint",
-  sym: "ETHUSDT",
+  sym: "XAUUSDT",
   tf: "15m",
   showWhales: true,
   bars: [],
@@ -300,8 +294,7 @@ function exOff(sym = S.sym) {
 function fmtP(p, sym = S.sym, raw = false) {
   if (!isFinite(p)) return "--";
   const v = raw ? p : (p + exOff(sym));
-  if (sym === "UNIUSDT") return v.toFixed(3);
-  if (sym === "AAVEUSDT" || sym === "BNBUSDT") return v.toFixed(2);
+  if (sym === "USDJPY") return v.toFixed(3);
   if (sym === "BTCUSDT") return v.toFixed(1);
   return v.toFixed(2);
 }
@@ -2824,7 +2817,7 @@ function renderExnessUI() {
   }
   const fPx = (sym, p) => {
     const v = Number(p) + exOff(sym);
-    return sym === "BTCUSDT" ? v.toFixed(1) : v.toFixed(2);
+    return sym === "BTCUSDT" ? v.toFixed(1) : (sym === "USDJPY" ? v.toFixed(3) : v.toFixed(2));
   };
   const sigCards = (d.signals || []).map((s, idx) => {
     const isSell = s.side === "SELL", isBuy = s.side === "BUY";

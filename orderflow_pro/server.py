@@ -26,35 +26,30 @@ INDEX_PATH = BASE_DIR / "index.html"
 RAM_WINDOW_MS = 3 * 3_600_000  # Keep hot 3h in RAM (~35MB); older history served losslessly from SQLite!
 
 SYMBOLS = {
-    "ETHUSDT": {
-        "coin": "ETH", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
-        "okx": "ETH-USDT-SWAP", "okx_ct": 0.1, "cb": "ETH-USD", "krk": "ETHUSD", "hl": "ETH",
-    },
     "BTCUSDT": {
         "coin": "BTC", "base_step": 10.0, "book_step": 25.0, "whale_usd": 250000.0,
         "okx": "BTC-USDT-SWAP", "okx_ct": 0.01, "cb": "BTC-USD", "krk": "XBTUSD", "hl": "BTC",
     },
     "XAUUSDT": {
         "coin": "XAU", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
-        "okx": "XAU-USDT-SWAP", "okx_ct": 0.001, "cb": "PAXG-USD", "krk": "PAXGUSD", "hl": "PAXG",
+        "okx": "XAU-USDT-SWAP", "okx_ct": 0.001, "cb": "PAXG-USD", "krk": "PAXGUSD",
+        "hl": "xyz:GOLD", "hl_extra": "PAXG", "hl_sig": 5, "hl_outer_sig": 4,
         "bn_spot": "PAXGUSDT", "gate": "XAU_USDT", "gate_ct": 0.0001,
     },
-    "BNBUSDT": {
-        "coin": "BNB", "base_step": 0.25, "book_step": 0.5, "whale_usd": 50000.0,
-        "okx": "BNB-USDT-SWAP", "okx_ct": 0.01, "cb": None, "krk": None, "hl": "BNB",
+    "USDJPY": {
+        "coin": "JPY", "base_step": 0.02, "book_step": 0.05, "whale_usd": 25000.0,
+        "okx": None, "okx_ct": 1.0, "cb": None, "krk": None,
+        "hl": "xyz:JPY", "hl_sig": 5, "hl_outer_sig": 4,
+        "bn_spot": None, "no_bn": True, "kline_src": "hl",
     },
-    "UNIUSDT": {
-        "coin": "UNI", "base_step": 0.002, "book_step": 0.005, "whale_usd": 30000.0,
-        "okx": "UNI-USDT-SWAP", "okx_ct": 1.0, "cb": "UNI-USD", "krk": "UNIUSD", "hl": "UNI",
-    },
-    "AAVEUSDT": {
-        "coin": "AAVE", "base_step": 0.05, "book_step": 0.1, "whale_usd": 30000.0,
-        "okx": "AAVE-USDT-SWAP", "okx_ct": 0.1, "cb": "AAVE-USD", "krk": "AAVEUSD", "hl": "AAVE",
+    "ETHUSDT": {
+        "coin": "ETH", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
+        "okx": "ETH-USDT-SWAP", "okx_ct": 0.1, "cb": "ETH-USD", "krk": "ETHUSD", "hl": "ETH",
     },
 }
 
-# Only keep continuous 24/7 L2 depth WebSockets & book polling on core markets (other coins load on-demand when viewed!)
-HOT_SYMS = ("BTCUSDT", "ETHUSDT", "XAUUSDT")
+# Only keep continuous 24/7 L2 depth WebSockets & book polling on core Exness markets (other coins load on-demand when viewed!)
+HOT_SYMS = ("BTCUSDT", "XAUUSDT", "USDJPY")
 
 TF_MS = {
     "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
@@ -73,8 +68,13 @@ SCANNER_42_COINS = [
 ]
 SCANNER_CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
 
-CB_TO_SYM = {v["cb"]: k for k, v in SYMBOLS.items() if v["cb"]}
-HL_TO_SYM = {v["hl"]: k for k, v in SYMBOLS.items()}
+CB_TO_SYM = {v["cb"]: k for k, v in SYMBOLS.items() if v.get("cb")}
+HL_TO_SYM = {}
+for _k, _v in SYMBOLS.items():
+    if _v.get("hl"):
+        HL_TO_SYM[_v["hl"]] = _k
+    if _v.get("hl_extra"):
+        HL_TO_SYM[_v["hl_extra"]] = _k
 
 
 def bucket_price(price: float, step: float) -> float:
@@ -478,7 +478,8 @@ STATE = RecorderState()
 
 # -------------------- LIVE WEBSOCKET COLLECTORS --------------------
 async def ws_binance_perp():
-    streams = "/".join(f"{s.lower()}@aggTrade" for s in SYMBOLS)
+    bn_syms = [s for s, cfg in SYMBOLS.items() if not cfg.get("no_bn")]
+    streams = "/".join(f"{s.lower()}@aggTrade" for s in bn_syms)
     url = f"wss://fstream.binance.com/market/stream?streams={streams}"
     while True:
         try:
@@ -495,7 +496,7 @@ async def ws_binance_perp():
 
 
 async def ws_binance_spot():
-    spot_to_sym = {cfg.get("bn_spot", s): s for s, cfg in SYMBOLS.items() if cfg.get("bn_spot", s)}
+    spot_to_sym = {cfg.get("bn_spot", s): s for s, cfg in SYMBOLS.items() if (not cfg.get("no_bn")) and cfg.get("bn_spot", s)}
     streams = "/".join(f"{sp.lower()}@aggTrade" for sp in spot_to_sym)
     url = f"wss://stream.binance.com:9443/stream?streams={streams}"
     while True:
@@ -515,7 +516,8 @@ async def ws_binance_spot():
 
 async def ws_bybit():
     url = "wss://stream.bybit.com/v5/public/linear"
-    args = [f"publicTrade.{s}" for s in SYMBOLS]
+    byb_syms = [s for s, cfg in SYMBOLS.items() if not cfg.get("no_bn")]
+    args = [f"publicTrade.{s}" for s in byb_syms]
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
@@ -542,7 +544,10 @@ async def ws_hyperliquid():
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
                 for cfg in SYMBOLS.values():
-                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": cfg["hl"]}}))
+                    if cfg.get("hl"):
+                        await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": cfg["hl"]}}))
+                    if cfg.get("hl_extra"):
+                        await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "trades", "coin": cfg["hl_extra"]}}))
                 STATE.ws_venues.add("HL")
                 async for raw in ws:
                     msg = json.loads(raw)
@@ -610,7 +615,7 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
             STATE.venue_books[sym][venue] = {"b": bids, "a": asks, "mid": mid, "ts": now_ms}
 
     async def get_bnp():
-        if now_ms - STATE.ws_depth_ts.get((sym, "BN-P"), 0) < 10_000:
+        if cfg.get("no_bn") or now_ms - STATE.ws_depth_ts.get((sym, "BN-P"), 0) < 10_000:
             return
         d = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/depth?symbol={sym}&limit=1000")
         if d and d.get("bids") and d.get("asks"):
@@ -618,7 +623,7 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
                   [[float(p), float(p) * float(q)] for p, q in d["asks"]])
 
     async def get_byb():
-        if now_ms - STATE.ws_depth_ts.get((sym, "BYB"), 0) < 10_000:
+        if cfg.get("no_bn") or now_ms - STATE.ws_depth_ts.get((sym, "BYB"), 0) < 10_000:
             return
         d = await fetch_json(session, f"https://api.bybit.com/v5/market/orderbook?category=linear&symbol={sym}&limit=500")
         res = d.get("result") if isinstance(d, dict) else None
@@ -628,10 +633,12 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
 
     async def get_hl():
         hl_ws_live = (now_ms - STATE.ws_depth_ts.get((sym, "HL"), 0)) < 10_000
+        sig_in = cfg.get("hl_sig", 4)
+        sig_out = cfg.get("hl_outer_sig", 3)
         d3 = await fetch_json(session, "https://api.hyperliquid.xyz/info", "POST",
-                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 3})
+                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": sig_out})
         d4 = None if hl_ws_live else await fetch_json(session, "https://api.hyperliquid.xyz/info", "POST",
-                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 4})
+                              {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": sig_in})
         lv4 = d4.get("levels") if isinstance(d4, dict) else None
         lv3 = d3.get("levels") if isinstance(d3, dict) else None
         bids, asks = [], []
@@ -688,6 +695,8 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
             store("HL", bids, asks)
 
     async def get_bg():
+        if cfg.get("no_bn"):
+            return
         d = await fetch_json(session, f"https://api.bitget.com/api/v2/mix/market/merge-depth?productType=USDT-FUTURES&symbol={sym}&limit=100")
         dt = d.get("data") if isinstance(d, dict) else None
         if dt and dt.get("bids") and dt.get("asks"):
@@ -726,6 +735,8 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
                           [[float(r[0]), float(r[0]) * float(r[1])] for r in bk["asks"]])
 
         async def get_okx():
+            if not cfg.get("okx"):
+                return
             d = await fetch_json(session, f"https://www.okx.com/api/v5/market/books?instId={cfg['okx']}&sz=400", timeout=2.5)
             dt = d.get("data") if isinstance(d, dict) else None
             if dt and dt[0].get("bids") and dt[0].get("asks"):
@@ -746,9 +757,11 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
         async def get_gold_extras():
             if sym != "XAUUSDT":
                 return
-            d1, d2 = await asyncio.gather(
+            d1, d2, d3, d4 = await asyncio.gather(
                 fetch_json(session, "https://fapi.binance.com/fapi/v1/depth?symbol=PAXGUSDT&limit=500", timeout=4.0),
                 fetch_json(session, "https://api.bybit.com/v5/market/orderbook?category=linear&symbol=XAUTUSDT&limit=200", timeout=4.0),
+                fetch_json(session, "https://api.hyperliquid.xyz/info", "POST", {"type": "l2Book", "coin": "PAXG", "nSigFigs": 4}, timeout=4.0),
+                fetch_json(session, "https://www.okx.com/api/v5/market/books?instId=XAUT-USDT&sz=200", timeout=3.0),
                 return_exceptions=True,
             )
             if isinstance(d1, dict) and d1.get("bids") and d1.get("asks"):
@@ -758,6 +771,14 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
             if res2 and res2.get("b") and res2.get("a"):
                 store("BYB-XT", [[float(p), float(p) * float(q)] for p, q in res2["b"]],
                       [[float(p), float(p) * float(q)] for p, q in res2["a"]])
+            lv3 = d3.get("levels") if isinstance(d3, dict) else None
+            if lv3 and len(lv3) >= 2 and lv3[0] and lv3[1]:
+                store("HL-PG", [[float(x["px"]), float(x["px"]) * float(x["sz"])] for x in lv3[0]],
+                      [[float(x["px"]), float(x["px"]) * float(x["sz"])] for x in lv3[1]])
+            dt4 = d4.get("data") if isinstance(d4, dict) else None
+            if dt4 and dt4[0].get("bids") and dt4[0].get("asks"):
+                store("OKX-XT", [[float(r[0]), float(r[0]) * float(r[1])] for r in dt4[0]["bids"]],
+                      [[float(r[0]), float(r[0]) * float(r[1])] for r in dt4[0]["asks"]])
 
         tasks.extend([get_bns(), get_cb(), get_krk(), get_okx(), get_gate(), get_gold_extras()])
 
@@ -768,14 +789,15 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
 
 async def ws_depth_bnp():
     """Real-time 250ms Binance Futures L2 Orderbook WebSocket for HOT_SYMS (ultra-low CPU!)."""
-    streams = "/".join(f"{s.lower()}@depth@250ms" for s in HOT_SYMS)
+    bn_hot = [s for s in HOT_SYMS if not SYMBOLS[s].get("no_bn")]
+    streams = "/".join(f"{s.lower()}@depth@250ms" for s in bn_hot)
     url = f"wss://fstream.binance.com/market/stream?streams={streams}"
-    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in HOT_SYMS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in HOT_SYMS}
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in bn_hot}
+    last_pub: Dict[str, float] = {s: 0.0 for s in bn_hot}
 
     async def seed_all():
         async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowDepth/1.0"}) as session:
-            for s in HOT_SYMS:
+            for s in bn_hot:
                 d = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/depth?symbol={s}&limit=1000", timeout=5.0)
                 if d and d.get("bids") and d.get("asks"):
                     bm = {float(p): float(q) for p, q in d["bids"] if float(q) > 0}
@@ -837,9 +859,10 @@ async def ws_depth_bnp():
 async def ws_depth_byb():
     """Real-time Bybit Linear 200-level Orderbook WebSocket for HOT_SYMS (ultra-low CPU!)."""
     url = "wss://stream.bybit.com/v5/public/linear"
-    args = [f"orderbook.200.{s}" for s in HOT_SYMS]
-    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in HOT_SYMS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in HOT_SYMS}
+    byb_hot = [s for s in HOT_SYMS if not SYMBOLS[s].get("no_bn")]
+    args = [f"orderbook.200.{s}" for s in byb_hot]
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in byb_hot}
+    last_pub: Dict[str, float] = {s: 0.0 for s in byb_hot}
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
@@ -891,7 +914,7 @@ async def ws_depth_hl():
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
                 for s in HOT_SYMS:
-                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": SYMBOLS[s]["hl"], "nSigFigs": 4}}))
+                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": SYMBOLS[s]["hl"], "nSigFigs": SYMBOLS[s].get("hl_sig", 4)}}))
                 async for raw in ws:
                     msg = json.loads(raw)
                     if msg.get("channel") != "l2Book":
@@ -983,6 +1006,8 @@ async def backfill_symbol_range(sym: str, start_ms: int, end_ms: int, max_pages:
     """Fetches real historical Binance Futures aggTrades newest-first for [start_ms, end_ms] and saves 1m clusters."""
     if sym not in SYMBOLS:
         return {"error": "unknown symbol"}
+    if SYMBOLS[sym].get("no_bn"):
+        return {"status": "live_only", "sym": sym, "trades": 0, "minutes": 0}
     if sym in STATE.backfill_busy:
         return {"status": "busy", "sym": sym}
 
@@ -1188,12 +1213,29 @@ async def api_klines(
     cached = _KLINES_CACHE.get(ck)
     if cached and (now - cached[0]) < 3.0:
         return JSONResponse(cached[1])
-    base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
-    q_sym = SYMBOLS[sym].get("bn_spot", sym) if s_key == "spot" else sym
-    url = f"{base}?symbol={q_sym}&interval={tf}&limit={lim}"
     if STATE.http_session is None or STATE.http_session.closed:
         STATE.http_session = aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"})
-    data = await fetch_json(STATE.http_session, url, timeout=4.5)
+    if SYMBOLS[sym].get("kline_src") == "hl":
+        end_ms = int(now * 1000)
+        start_ms = end_ms - lim * TF_MS[tf] - TF_MS[tf] * 5
+        hl_cs = await fetch_json(
+            STATE.http_session, "https://api.hyperliquid.xyz/info", "POST",
+            {"type": "candleSnapshot", "req": {"coin": SYMBOLS[sym]["hl"], "interval": tf, "startTime": start_ms, "endTime": end_ms}},
+            timeout=5.5,
+        )
+        if isinstance(hl_cs, list) and hl_cs:
+            data = [
+                [int(x["t"]), str(x["o"]), str(x["h"]), str(x["l"]), str(x["c"]), str(x["v"]),
+                 int(x["T"]), str(float(x["v"]) * float(x["c"])), int(x.get("n", 0)), str(float(x["v"]) * 0.5), str(float(x["v"]) * float(x["c"]) * 0.5), "0"]
+                for x in hl_cs[-lim:]
+            ]
+        else:
+            data = None
+    else:
+        base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
+        q_sym = SYMBOLS[sym].get("bn_spot", sym) if s_key == "spot" else sym
+        url = f"{base}?symbol={q_sym}&interval={tf}&limit={lim}"
+        data = await fetch_json(STATE.http_session, url, timeout=4.5)
     if not isinstance(data, list) or not data:
         if cached:
             return JSONResponse(cached[1])
@@ -1904,8 +1946,31 @@ async def scanner_watcher_loop():
                                 }
                     except Exception:
                         pass
+                # Auto-refresh live institutional FX USD_JPY spot basis (GMO Coin FX -> aligns xyz:JPY to Exness USDJPY!)
+                cur_jpy_b = STATE.exness_basis.get("USDJPY")
+                if not cur_jpy_b or cur_jpy_b.get("src") == "spot_auto" or (now_ms_w - cur_jpy_b.get("ts", 0)) > 12 * 3600_000:
+                    try:
+                        if STATE.http_session is None or STATE.http_session.closed:
+                            STATE.http_session = aiohttp.ClientSession(headers={"User-Agent": "OrderFlowSpotFX/1.0"})
+                        gmo = await fetch_json(STATE.http_session, "https://forex-api.coin.z.com/public/v1/ticker", timeout=3.5)
+                        rows_gmo = gmo.get("data") if isinstance(gmo, dict) else None
+                        if isinstance(rows_gmo, list):
+                            jrow = next((r for r in rows_gmo if r.get("symbol") == "USD_JPY"), None)
+                            if jrow and jrow.get("bid") and jrow.get("ask"):
+                                spot_jpy = 0.5 * (float(jrow["bid"]) + float(jrow["ask"]))
+                                feed_jpy = STATE.venue_last_px.get("USDJPY", {}).get("HL") or (STATE.depth.get("USDJPY") or {}).get("mid") or 0.0
+                                if spot_jpy > 50 and feed_jpy > 50 and abs(spot_jpy - feed_jpy) < feed_jpy * 0.03:
+                                    STATE.exness_basis["USDJPY"] = {
+                                        "offset": round(spot_jpy - feed_jpy, 4),
+                                        "src": "spot_auto",
+                                        "exness_px": round(spot_jpy, 3),
+                                        "feed_px": round(feed_jpy, 3),
+                                        "ts": now_ms_w,
+                                    }
+                    except Exception:
+                        pass
                 # Auto-refresh live USD-Spot (Coinbase USD vs BN-P USDT) basis for crypto CFDs (matches Exness *USD!)
-                for csym in ("BTCUSDT", "ETHUSDT", "UNIUSDT", "AAVEUSDT"):
+                for csym in ("BTCUSDT", "ETHUSDT"):
                     cur_cb = STATE.exness_basis.get(csym)
                     if cur_cb and cur_cb.get("src") not in ("spot_auto", "") and (now_ms_w - cur_cb.get("ts", 0)) <= 12 * 3600_000:
                         continue
