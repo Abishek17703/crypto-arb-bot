@@ -1,5 +1,4 @@
 import asyncio
-import gc
 import gzip
 import json
 import math
@@ -23,7 +22,6 @@ from fastapi.responses import FileResponse, JSONResponse
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "orderflow.db"
 INDEX_PATH = BASE_DIR / "index.html"
-RAM_WINDOW_MS = 3 * 3_600_000  # Keep hot 3h in RAM (~35MB); older history served losslessly from SQLite!
 
 SYMBOLS = {
     "ETHUSDT": {
@@ -77,7 +75,7 @@ def init_db() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA cache_size=-4000;")
+    conn.execute("PRAGMA cache_size=-32000;")
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS footprint_1m (
             sym TEXT NOT NULL,
@@ -188,25 +186,14 @@ class RecorderState:
         # Active backfill lock per symbol
         self.backfill_busy: Set[str] = set()
         self.backfill_status: Dict[str, dict] = {}
-        # Trade counters & total DB minute counts (including cold SQLite history)
+        # Trade counters
         self.live_trade_count = 0
         self.book_snapshot_count = 0
-        self.db_book_mins: Dict[str, int] = defaultdict(int)
-        self.db_fp_mins: Dict[str, int] = defaultdict(int)
-        self._last_evict_ts: float = 0.0
 
     def load_ram_from_db(self):
-        cutoff = int(time.time() * 1000) - RAM_WINDOW_MS
+        cutoff = int(time.time() * 1000) - 36 * 3_600_000
         try:
             conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
-            conn.execute("PRAGMA cache_size=-4000;")
-            for sym in SYMBOLS:
-                self.db_book_mins[sym] = conn.execute(
-                    "SELECT COUNT(*) FROM book_1m_blob WHERE sym=?", (sym,)
-                ).fetchone()[0]
-                self.db_fp_mins[sym] = conn.execute(
-                    "SELECT COUNT(DISTINCT bar_t) FROM footprint_1m WHERE sym=?", (sym,)
-                ).fetchone()[0]
             for sym, bt, pr, src, bu, su, tr in conn.execute(
                 "SELECT sym, bar_t, price_row, source, buy_usd, sell_usd, trades FROM footprint_1m WHERE bar_t >= ? ORDER BY bar_t DESC",
                 (cutoff,),
@@ -223,43 +210,13 @@ class RecorderState:
                 self.ram_book[sym][bt] = {pr: [bu, au, 1] for pr, bu, au in rows}
             for sym in SYMBOLS:
                 self.ram_big[sym] = conn.execute(
-                    "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? ORDER BY ts DESC LIMIT 300",
+                    "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? ORDER BY ts DESC LIMIT 500",
                     (sym, cutoff),
                 ).fetchall()
             conn.close()
             self.hm_memo.clear()
-            gc.collect()
         except Exception as e:
             print(f"[RAM warm load error] {e}")
-
-    def evict_old_ram(self):
-        now_t = time.time()
-        if now_t - self._last_evict_ts < 60.0:
-            return
-        self._last_evict_ts = now_t
-        cutoff = int(now_t * 1000) - RAM_WINDOW_MS
-        evicted = 0
-        for sym in SYMBOLS:
-            bks = self.ram_book.get(sym)
-            if bks:
-                for old_t in [t for t in bks if t < cutoff]:
-                    if (sym, old_t) not in self.dirty_book:
-                        del bks[old_t]
-                        evicted += 1
-            fps = self.ram_fp.get(sym)
-            if fps:
-                for old_t in [t for t in fps if t < cutoff]:
-                    del fps[old_t]
-                    evicted += 1
-            rb = self.ram_big.get(sym)
-            if rb and len(rb) > 300:
-                del rb[300:]
-        if len(self.hm_memo) > 16:
-            self.hm_memo.clear()
-        if len(BUNDLE_BYTES_CACHE) > 16:
-            BUNDLE_BYTES_CACHE.clear()
-        if evicted > 0:
-            gc.collect()
 
     def _align_to_bnp(self, sym: str, price: float, venue: str) -> float:
         if venue == "BN-P":
@@ -383,9 +340,6 @@ class RecorderState:
                     bk_blobs,
                 )
             self.db.commit()
-            for s_k, _ in dirty_bk:
-                self.db_book_mins[s_k] = max(self.db_book_mins[s_k], len(self.ram_book.get(s_k, {})))
-            self.evict_old_ram()
         except Exception as e:
             print(f"[DB flush error] {e}")
 
@@ -454,6 +408,11 @@ class RecorderState:
                     acc[2] += 1
         self.dirty_book.add((sym, bar_t))
         self.book_snapshot_count += 1
+        # Evict RAM minutes older than 72h
+        cutoff = bar_t - 72 * 3_600_000
+        if len(self.ram_book[sym]) > 4400:
+            for old_t in [t for t in self.ram_book[sym] if t < cutoff]:
+                del self.ram_book[sym][old_t]
 
 
 STATE = RecorderState()
@@ -719,11 +678,10 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
 
 
 async def ws_depth_bnp():
-    """Real-time 250ms Binance Futures L2 Orderbook WebSocket (low-CPU throttled snapshot)."""
-    streams = "/".join(f"{s.lower()}@depth@250ms" for s in SYMBOLS)
+    """Real-time 100ms Binance Futures L2 Orderbook WebSocket (50x faster than REST!)."""
+    streams = "/".join(f"{s.lower()}@depth@100ms" for s in SYMBOLS)
     url = f"wss://fstream.binance.com/market/stream?streams={streams}"
     books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in SYMBOLS}
 
     async def seed_all():
         async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowDepth/1.0"}) as session:
@@ -740,10 +698,9 @@ async def ws_depth_bnp():
             last_seed = time.time()
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
                 async for raw in ws:
-                    now_t = time.time()
-                    if now_t - last_seed > 240.0:
+                    if time.time() - last_seed > 240.0:
                         asyncio.create_task(seed_all())
-                        last_seed = now_t
+                        last_seed = time.time()
                     msg = json.loads(raw)
                     d = msg.get("data")
                     if not d or "s" not in d:
@@ -760,38 +717,32 @@ async def ws_depth_bnp():
                         p, q = float(p_s), float(q_s)
                         if q <= 0: am.pop(p, None)
                         else: am[p] = q
-                    min_iv = 0.25 if STATE.clients.get(s) else 2.0
-                    if now_t - last_pub[s] < min_iv:
-                        continue
                     if bm and am:
                         best_b = max(bm.keys())
                         best_a = min(am.keys())
+                        # Prevent stale crossed levels during ultra-fast sweeps
                         if best_b >= best_a:
                             for k in [k for k in bm if k >= best_a]: bm.pop(k, None)
                             if not bm: continue
                             best_b = max(bm.keys())
                         mid = 0.5 * (best_b + best_a)
+                        now_ms = int(time.time() * 1000)
                         lo_c, hi_c = mid * 0.85, mid * 1.15
-                        if len(bm) > 1500:
-                            for k in [k for k in bm if k < lo_c]: bm.pop(k, None)
-                        if len(am) > 1500:
-                            for k in [k for k in am if k > hi_c]: am.pop(k, None)
-                        now_ms = int(now_t * 1000)
                         b_arr = [[p, p * q] for p, q in bm.items() if p >= lo_c]
                         a_arr = [[p, p * q] for p, q in am.items() if p <= hi_c]
+                        b_arr.sort(key=lambda r: -r[0])
+                        a_arr.sort(key=lambda r: r[0])
                         STATE.venue_books[s]["BN-P"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
                         STATE.ws_depth_ts[(s, "BN-P")] = now_ms
-                        last_pub[s] = now_t
         except Exception:
             await asyncio.sleep(2.5)
 
 
 async def ws_depth_byb():
-    """Real-time Bybit Linear 200-level Orderbook WebSocket (low-CPU throttled snapshot)."""
+    """Real-time Bybit Linear 200-level Orderbook WebSocket."""
     url = "wss://stream.bybit.com/v5/public/linear"
     args = [f"orderbook.200.{s}" for s in SYMBOLS]
     books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in SYMBOLS}
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
@@ -818,20 +769,15 @@ async def ws_depth_byb():
                         p, q = float(p_s), float(q_s)
                         if q <= 0: am.pop(p, None)
                         else: am[p] = q
-                    now_t = time.time()
-                    min_iv = 0.25 if STATE.clients.get(s) else 2.0
-                    if now_t - last_pub[s] < min_iv:
-                        continue
                     if bm and am:
                         best_b, best_a = max(bm.keys()), min(am.keys())
                         if best_b < best_a:
                             mid = 0.5 * (best_b + best_a)
-                            now_ms = int(now_t * 1000)
-                            b_arr = [[p, p * q] for p, q in bm.items()]
-                            a_arr = [[p, p * q] for p, q in am.items()]
+                            now_ms = int(time.time() * 1000)
+                            b_arr = sorted([[p, p * q] for p, q in bm.items()], key=lambda r: -r[0])
+                            a_arr = sorted([[p, p * q] for p, q in am.items()], key=lambda r: r[0])
                             STATE.venue_books[s]["BYB"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
                             STATE.ws_depth_ts[(s, "BYB")] = now_ms
-                            last_pub[s] = now_t
         except Exception:
             await asyncio.sleep(3.0)
 
@@ -1040,15 +986,11 @@ async def backfill_symbol_range(sym: str, start_ms: int, end_ms: int, max_pages:
                     bigs,
                 )
             STATE.db.commit()
-            # Mirror only hot-window backfilled bars into RAM cache
-            ram_cut = int(time.time() * 1000) - RAM_WINDOW_MS
+            # Mirror backfilled bars directly into RAM cache
             for m in touched_mins:
-                if m >= ram_cut:
-                    STATE.ram_fp[sym][m]["backfill"] = {}
+                STATE.ram_fp[sym][m]["backfill"] = {}
             for (bm, pr), v in buckets.items():
-                if bm >= ram_cut:
-                    STATE.ram_fp[sym][bm]["backfill"][pr] = [v[0], v[1], int(v[2])]
-            STATE.db_fp_mins[sym] = max(STATE.db_fp_mins[sym], len(STATE.ram_fp[sym]))
+                STATE.ram_fp[sym][bm]["backfill"][pr] = [v[0], v[1], int(v[2])]
             if bigs:
                 rb = STATE.ram_big[sym]
                 for _, ts_b, p_b, u_b, s_b, v_b in bigs:
@@ -1101,7 +1043,38 @@ app.add_middleware(
 
 @app.get("/")
 async def serve_index():
-    return FileResponse(str(INDEX_PATH))
+    return FileResponse(str(INDEX_PATH), headers={"Cache-Control": "no-cache"})
+
+
+_KLINES_CACHE: Dict[Tuple[str, str, str, int], Tuple[float, list]] = {}
+
+
+@app.get("/api/klines")
+async def api_klines(
+    sym: str = Query("BTCUSDT"),
+    tf: str = Query("15m"),
+    limit: int = Query(200),
+    src: str = Query("perp"),
+):
+    if sym not in SYMBOLS or tf not in TF_MS:
+        return JSONResponse({"error": "invalid params"}, status_code=400)
+    lim = max(10, min(500, limit))
+    s_key = "spot" if src == "spot" else "perp"
+    ck = (sym, tf, s_key, lim)
+    now = time.time()
+    cached = _KLINES_CACHE.get(ck)
+    if cached and (now - cached[0]) < 2.0:
+        return JSONResponse(cached[1])
+    base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
+    url = f"{base}?symbol={sym}&interval={tf}&limit={lim}"
+    async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"}) as session:
+        data = await fetch_json(session, url, timeout=6.0)
+    if not isinstance(data, list) or not data:
+        if cached:
+            return JSONResponse(cached[1])
+        return JSONResponse({"error": "upstream unavailable"}, status_code=502)
+    _KLINES_CACHE[ck] = (now, data)
+    return JSONResponse(data)
 
 
 def build_status_ram(sym: str) -> dict:
@@ -1112,8 +1085,8 @@ def build_status_ram(sym: str) -> dict:
         "uptime_s": int((time.time() * 1000 - STATE.start_ts) / 1000),
         "ws_venues": sorted(STATE.ws_venues),
         "book_venues": d.get("venues", []),
-        "footprint_recorded_mins": max(STATE.db_fp_mins.get(sym, 0), len(STATE.ram_fp.get(sym, {}))),
-        "heatmap_recorded_mins": max(STATE.db_book_mins.get(sym, 0), len(STATE.ram_book.get(sym, {}))),
+        "footprint_recorded_mins": len(STATE.ram_fp.get(sym, {})),
+        "heatmap_recorded_mins": len(STATE.ram_book.get(sym, {})),
         "live_trades_ingested": STATE.live_trade_count,
         "book_snapshots_saved": STATE.book_snapshot_count,
         "backfill_busy": sym in STATE.backfill_busy,
@@ -1129,9 +1102,10 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
     bars_out: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
     bar_sources: Dict[int, Set[str]] = defaultdict(set)
     bar_min_counts: Dict[int, int] = defaultdict(int)
-    seen_bts: Set[int] = set()
 
-    def add_fp_minute(bt: int, srcs: Dict[str, Dict[float, List[float]]]):
+    for bt, srcs in fp_sym.items():
+        if bt < from_ms or bt > to_ms:
+            continue
         live_rows = srcs.get("live")
         bf_rows = srcs.get("backfill")
         live_v = sum(v[0] + v[1] for v in live_rows.values()) if live_rows else 0.0
@@ -1139,7 +1113,7 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
         chosen = "live" if (live_v > 0 and (bf_v == 0 or live_v >= bf_v * 0.5)) else "backfill"
         chosen_rows = srcs.get(chosen)
         if not chosen_rows:
-            return
+            continue
         parent_t = (bt // tf_ms) * tf_ms
         bar_sources[parent_t].add(chosen)
         bar_min_counts[parent_t] += 1
@@ -1150,76 +1124,6 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
             acc[0] += v[0]
             acc[1] += v[1]
             acc[2] += v[2]
-
-    for bt, srcs in list(fp_sym.items()):
-        if from_ms <= bt <= to_ms:
-            seen_bts.add(bt)
-            add_fp_minute(bt, srcs)
-
-    # Lossless cold SQLite fallback aggregated directly in C inside SQLite (fast & zero Python RAM spike!)
-    ram_floor = int(time.time() * 1000) - RAM_WINDOW_MS + 60_000
-    if from_ms < ram_floor:
-        cold_to = min(to_ms, min(seen_bts) - 1) if seen_bts else min(to_ms, ram_floor)
-        if cold_to >= from_ms:
-            try:
-                ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
-                ro.execute("PRAGMA cache_size=-2000;")
-                for pt, cnt, srcs_csv in ro.execute(
-                    """
-                    WITH per_min AS (
-                        SELECT bar_t,
-                               SUM(CASE WHEN source='live' THEN buy_usd+sell_usd ELSE 0 END) AS lv,
-                               SUM(CASE WHEN source='backfill' THEN buy_usd+sell_usd ELSE 0 END) AS bv
-                        FROM footprint_1m
-                        WHERE sym=? AND bar_t >= ? AND bar_t <= ?
-                        GROUP BY bar_t
-                    ), chosen AS (
-                        SELECT bar_t,
-                               CASE WHEN lv > 0 AND (bv = 0 OR lv >= bv * 0.5) THEN 'live' ELSE 'backfill' END AS src
-                        FROM per_min
-                    )
-                    SELECT (bar_t / ?) * ? AS pt, COUNT(*), GROUP_CONCAT(DISTINCT src)
-                    FROM chosen
-                    GROUP BY pt
-                    """,
-                    (sym, from_ms, cold_to, tf_ms, tf_ms),
-                ):
-                    bar_min_counts[pt] += cnt
-                    if srcs_csv:
-                        for sc in srcs_csv.split(","):
-                            bar_sources[pt].add(sc)
-                for pt, rp, bu, su, tr in ro.execute(
-                    """
-                    WITH per_min AS (
-                        SELECT bar_t,
-                               SUM(CASE WHEN source='live' THEN buy_usd+sell_usd ELSE 0 END) AS lv,
-                               SUM(CASE WHEN source='backfill' THEN buy_usd+sell_usd ELSE 0 END) AS bv
-                        FROM footprint_1m
-                        WHERE sym=? AND bar_t >= ? AND bar_t <= ?
-                        GROUP BY bar_t
-                    ), chosen AS (
-                        SELECT bar_t,
-                               CASE WHEN lv > 0 AND (bv = 0 OR lv >= bv * 0.5) THEN 'live' ELSE 'backfill' END AS src
-                        FROM per_min
-                    )
-                    SELECT (f.bar_t / ?) * ? AS pt,
-                           ROUND(CAST(f.price_row / ? AS INTEGER) * ?, 6) AS rp,
-                           SUM(f.buy_usd), SUM(f.sell_usd), SUM(f.trades)
-                    FROM footprint_1m f
-                    JOIN chosen c ON f.bar_t = c.bar_t AND f.source = c.src
-                    WHERE f.sym=? AND f.bar_t >= ? AND f.bar_t <= ?
-                    GROUP BY pt, rp
-                    """,
-                    (sym, from_ms, cold_to, tf_ms, tf_ms, row_step, row_step, sym, from_ms, cold_to),
-                ):
-                    bmap = bars_out[pt]
-                    acc = bmap[rp]
-                    acc[0] += bu
-                    acc[1] += su
-                    acc[2] += tr
-                ro.close()
-            except Exception as e:
-                print(f"[cold fp err] {e}")
 
     expected_mins = max(1, tf_ms // 60_000)
     formatted = {}
@@ -1237,17 +1141,6 @@ def build_footprints_ram(sym: str, tf: str, from_ms: int, to_ms: int, step: floa
         }
 
     bigs = [r for r in STATE.ram_big.get(sym, ()) if from_ms <= r[0] <= to_ms]
-    if from_ms < ram_floor and len(bigs) < 120:
-        try:
-            ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
-            cold_bigs = ro.execute(
-                "SELECT ts, price, usd, is_sell, venue FROM big_trades WHERE sym=? AND ts >= ? AND ts < ? ORDER BY usd DESC LIMIT 120",
-                (sym, from_ms, ram_floor),
-            ).fetchall()
-            ro.close()
-            bigs.extend(cold_bigs)
-        except Exception:
-            pass
     bigs.sort(key=lambda x: -x[2])
     bigs = bigs[:120]
 
@@ -1267,15 +1160,14 @@ BUNDLE_BYTES_CACHE: Dict[Tuple[str, str, float], Tuple[float, bytes]] = {}
 
 def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
     now = time.time()
-    tf_ms = TF_MS[tf]
-    ck = (sym, tf, from_ms // max(tf_ms, 300_000))
-    ttl = 12.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 2.5
+    ck = (sym, tf)
     cached = STATE.hm_memo.get(ck)
-    if cached and (now - cached[0] < ttl):
+    if cached and (now - cached[0] < 2.5):
         out = dict(cached[1])
         out["live_depth"] = STATE.depth.get(sym)
         return out
 
+    tf_ms = TF_MS[tf]
     d = STATE.depth.get(sym) or {}
     mid = float(d.get("mid") or 0.0)
     span = HM_SPAN_BY_TF.get(tf, 0.28)
@@ -1283,11 +1175,9 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
 
     bk_sym = STATE.ram_book.get(sym, {})
     cols: Dict[int, Dict[float, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
-    seen_bts: Set[int] = set()
-    for bt, bmap in list(bk_sym.items()):
+    for bt, bmap in bk_sym.items():
         if bt < from_ms or bt > to_ms:
             continue
-        seen_bts.add(bt)
         pt = (bt // tf_ms) * tf_ms
         cmap = cols[pt]
         for pr, v in bmap.items():
@@ -1296,53 +1186,6 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
                 acc[0] += v[0] / v[2]
                 acc[1] += v[1] / v[2]
                 acc[2] += 1
-
-    # Lossless cold SQLite fallback: index-scan timestamps & pick <=2 representative blobs/candle (<=120 blobs total -> <120ms!)
-    ram_floor = int(now * 1000) - RAM_WINDOW_MS + 60_000
-    if from_ms < ram_floor:
-        cold_to = min(to_ms, min(seen_bts) - 1) if seen_bts else min(to_ms, ram_floor)
-        if cold_to >= from_ms:
-            try:
-                ro = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
-                ro.execute("PRAGMA cache_size=-2000;")
-                all_bts = [
-                    r[0] for r in ro.execute(
-                        "SELECT bar_t FROM book_1m_blob WHERE sym=? AND bar_t >= ? AND bar_t <= ? ORDER BY bar_t",
-                        (sym, from_ms, cold_to),
-                    )
-                ]
-                by_pt: Dict[int, List[int]] = defaultdict(list)
-                for bt in all_bts:
-                    by_pt[(bt // tf_ms) * tf_ms].append(bt)
-                chosen_bts: List[int] = []
-                per_col = 2 if len(by_pt) <= 60 else 1
-                for pt in sorted(by_pt):
-                    arr = by_pt[pt]
-                    if per_col == 1 or len(arr) <= 2:
-                        chosen_bts.append(arr[len(arr) // 2])
-                    else:
-                        chosen_bts.append(arr[len(arr) // 3])
-                        chosen_bts.append(arr[(2 * len(arr)) // 3])
-                if len(chosen_bts) > 120:
-                    stride = max(1, len(chosen_bts) // 120)
-                    chosen_bts = chosen_bts[::stride]
-                if chosen_bts:
-                    ph = ",".join("?" for _ in chosen_bts)
-                    for bt, blob in ro.execute(
-                        f"SELECT bar_t, blob FROM book_1m_blob WHERE sym=? AND bar_t IN ({ph})",
-                        [sym, *chosen_bts],
-                    ):
-                        pt = (bt // tf_ms) * tf_ms
-                        cmap = cols[pt]
-                        for pr, bu, au in json.loads(zlib.decompress(blob).decode("utf-8")):
-                            if lo_p <= pr <= hi_p:
-                                acc = cmap[pr]
-                                acc[0] += bu
-                                acc[1] += au
-                                acc[2] += 1
-                ro.close()
-            except Exception as e:
-                print(f"[cold hm err] {e}")
 
     out_cols = {
         str(pt): [
@@ -1354,7 +1197,7 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
     res = {
         "sym": sym, "tf": tf,
         "book_step": SYMBOLS[sym]["book_step"],
-        "recorded_mins": max(STATE.db_book_mins.get(sym, 0), len(bk_sym)),
+        "recorded_mins": len(bk_sym),
         "cols": out_cols,
         "live_depth": STATE.depth.get(sym),
     }
@@ -1385,7 +1228,7 @@ async def api_footprints(
 ):
     if sym not in SYMBOLS or tf not in TF_MS:
         return JSONResponse({"error": "invalid params"}, status_code=400)
-    return await asyncio.to_thread(build_footprints_ram, sym, tf, from_ms, to_ms, step)
+    return build_footprints_ram(sym, tf, from_ms, to_ms, step)
 
 
 @app.get("/api/heatmap")
@@ -1397,18 +1240,7 @@ async def api_heatmap(
 ):
     if sym not in SYMBOLS or tf not in TF_MS:
         return JSONResponse({"error": "invalid params"}, status_code=400)
-    return await asyncio.to_thread(build_heatmap_ram, sym, tf, from_ms, to_ms)
-
-
-def _build_bundle_sync(sym: str, tf: str, from_ms: int, to_ms: int, step: float) -> Tuple[bytes, bytes]:
-    payload = {
-        "status": build_status_ram(sym),
-        "footprints": build_footprints_ram(sym, tf, from_ms, to_ms, step),
-        "heatmap": build_heatmap_ram(sym, tf, from_ms, to_ms),
-    }
-    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    gz = gzip.compress(raw, compresslevel=1)
-    return raw, gz
+    return build_heatmap_ram(sym, tf, from_ms, to_ms)
 
 
 @app.get("/api/bundle")
@@ -1423,14 +1255,18 @@ async def api_bundle(
     if sym not in SYMBOLS or tf not in TF_MS:
         return JSONResponse({"error": "invalid params"}, status_code=400)
     now = time.time()
-    tf_ms = TF_MS[tf]
-    bk = (sym, tf, step, from_ms // max(tf_ms, 300_000))
-    ttl = 10.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 2.5
+    bk = (sym, tf, step)
     cached = BUNDLE_BYTES_CACHE.get(bk)
-    if cached and (now - cached[0] < ttl):
+    if cached and (now - cached[0] < 2.5):
         raw, gz = cached[1], cached[2]
     else:
-        raw, gz = await asyncio.to_thread(_build_bundle_sync, sym, tf, from_ms, to_ms, step)
+        payload = {
+            "status": build_status_ram(sym),
+            "footprints": build_footprints_ram(sym, tf, from_ms, to_ms, step),
+            "heatmap": build_heatmap_ram(sym, tf, from_ms, to_ms),
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        gz = gzip.compress(raw, compresslevel=1)
         BUNDLE_BYTES_CACHE[bk] = (now, raw, gz)
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
         return Response(content=gz, media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
@@ -1474,7 +1310,7 @@ def _eval_scanner_bar(ks: list, idx: int) -> Optional[dict]:
     atr14 = tr_sum / 14.0
     cl = float(ks[idx][4])
     ap = atr14 / max(cl, 1e-9)
-    sl_pct = max(0.018, min(0.08, 3.0 * ap))
+    sl_pct = max(0.025, min(0.08, 3.0 * ap))
     side = 1 if (cl > hi20 and dl >= 0.05) else (-1 if (cl < lo20 and dl <= -0.05) else 0)
     score = math.log1p(qv) * abs(dl)
     return {
@@ -1561,7 +1397,8 @@ async def run_dualema_scanner(risk_usd: float = 15.0, force: bool = False) -> di
                 near.append((min(abs(r["dist_lo"]), abs(r["dist_hi"])), sym, r))
 
         aligned = hits_l if regime_num == 1 else (hits_s if regime_num == -1 else [])
-        aligned.sort(key=lambda x: -x["score"])
+        # Top-5 ranker: tightest stop-loss % (calm volatility-compression breakouts), tie-break by score
+        aligned.sort(key=lambda x: (x["sl_pct"], -x["score"]))
         near.sort(key=lambda x: x[0])
         orders = [_format_scanner_order(r, risk_usd) for r in aligned[:5]] if len(aligned) >= 3 else []
         watchlist = [

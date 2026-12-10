@@ -382,7 +382,12 @@ function applyBundlePayload(bd, sym, tf, bars, nowMs, resetPan) {
 async function fetchKlines(gen, isSwitch = false) {
   const sym = S.sym, tf = S.tf;
   try {
-    const bnP = await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 5000);
+    let bnP = null;
+    try {
+      bnP = await jget(`${API_BASE}/api/klines?sym=${sym}&tf=${tf}&limit=200&src=perp`, {}, 6000);
+    } catch (_) {
+      bnP = await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 5000);
+    }
     if (gen !== S.reqGen || !Array.isArray(bnP) || !bnP.length) return;
     const nowMs = Date.now();
     const bars = bnP.map(x => {
@@ -405,8 +410,8 @@ async function fetchKlines(gen, isSwitch = false) {
       await syncRealOrderflow(gen, isSwitch);
     }
 
-    // Non-blocking Binance Spot exact enrichment
-    jget(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 4500).then(bnS => {
+    // Non-blocking Binance Spot exact enrichment (via server proxy so browser never hits CORS/ISP blocks)
+    jget(`${API_BASE}/api/klines?sym=${sym}&tf=${tf}&limit=200&src=spot`, {}, 5000).then(bnS => {
       if (gen !== S.reqGen || !Array.isArray(bnS) || !S.bars.length) return;
       const spMap = new Map();
       bnS.forEach(x => spMap.set(+x[0], { v: +x[7], bv: +x[10] }));
@@ -437,6 +442,7 @@ async function fetchKlines(gen, isSwitch = false) {
       S.loading = false;
       document.getElementById("dot").className = "dot err";
       scheduleRender();
+      if (!S.bars.length) setTimeout(() => { if (gen === S.reqGen && !S.bars.length) fetchKlines(gen, isSwitch); }, 2500);
     }
   }
 }
