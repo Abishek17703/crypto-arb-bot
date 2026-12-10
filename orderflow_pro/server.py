@@ -196,12 +196,6 @@ class RecorderState:
         # Micro-batched outgoing WS trades per symbol (cuts CPU 20x vs per-trade create_task!)
         self.pending_ws_trades: Dict[str, List[list]] = defaultdict(list)
         self.http_session: Optional[aiohttp.ClientSession] = None
-
-    def get_exness_offset(self, sym: str) -> float:
-        b = self.exness_basis.get(sym)
-        if b and isinstance(b.get("offset"), (int, float)) and math.isfinite(b["offset"]):
-            return float(b["offset"])
-        return 0.0
         # Active backfill lock per symbol
         self.backfill_busy: Set[str] = set()
         self.backfill_status: Dict[str, dict] = {}
@@ -211,6 +205,12 @@ class RecorderState:
         self.db_book_mins: Dict[str, int] = defaultdict(int)
         self.db_fp_mins: Dict[str, int] = defaultdict(int)
         self._last_evict_ts: float = 0.0
+
+    def get_exness_offset(self, sym: str) -> float:
+        b = self.exness_basis.get(sym)
+        if b and isinstance(b.get("offset"), (int, float)) and math.isfinite(b["offset"]):
+            return float(b["offset"])
+        return 0.0
 
     def load_ram_from_db(self):
         cutoff = int(time.time() * 1000) - RAM_WINDOW_MS
