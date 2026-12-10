@@ -840,7 +840,7 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
                           [[float(r[0]), float(r[0]) * float(r[1])] for r in bk["asks"]])
 
         async def get_okx():
-            if not cfg.get("okx"):
+            if not cfg.get("okx") or (now_ms - STATE.ws_depth_ts.get((sym, "OKX"), 0)) < 10_000:
                 return
             d = await fetch_json(session, f"https://www.okx.com/api/v5/market/books?instId={cfg['okx']}&sz=400", timeout=2.5)
             dt = d.get("data") if isinstance(d, dict) else None
@@ -862,11 +862,13 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
         async def get_gold_extras():
             if sym != "XAUUSDT":
                 return
-            d1, d2, d3, d4 = await asyncio.gather(
+            d1, d2, d3, d4, d5, d6 = await asyncio.gather(
                 fetch_json(session, "https://fapi.binance.com/fapi/v1/depth?symbol=PAXGUSDT&limit=500", timeout=4.0),
                 fetch_json(session, "https://api.bybit.com/v5/market/orderbook?category=linear&symbol=XAUTUSDT&limit=200", timeout=4.0),
                 fetch_json(session, "https://api.hyperliquid.xyz/info", "POST", {"type": "l2Book", "coin": "PAXG", "nSigFigs": 4}, timeout=4.0),
                 fetch_json(session, "https://www.okx.com/api/v5/market/books?instId=XAUT-USDT&sz=200", timeout=3.0),
+                fetch_json(session, "https://contract.mexc.com/api/v1/contract/depth/XAU_USDT?limit=100", timeout=4.0),
+                fetch_json(session, "https://api.kucoin.com/api/v1/market/orderbook/level2_20?symbol=XAUT-USDT", timeout=3.5),
                 return_exceptions=True,
             )
             if isinstance(d1, dict) and d1.get("bids") and d1.get("asks"):
@@ -884,8 +886,37 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
             if dt4 and dt4[0].get("bids") and dt4[0].get("asks"):
                 store("OKX-XT", [[float(r[0]), float(r[0]) * float(r[1])] for r in dt4[0]["bids"]],
                       [[float(r[0]), float(r[0]) * float(r[1])] for r in dt4[0]["asks"]])
+            dt5 = d5.get("data") if isinstance(d5, dict) else None
+            if isinstance(dt5, dict) and dt5.get("bids") and dt5.get("asks"):
+                # MEXC XAU_USDT contractSize = 0.001 oz
+                store("MEXC-X", [[float(r[0]), float(r[0]) * float(r[1]) * 0.001] for r in dt5["bids"]],
+                      [[float(r[0]), float(r[0]) * float(r[1]) * 0.001] for r in dt5["asks"]])
+            dt6 = d6.get("data") if isinstance(d6, dict) else None
+            if isinstance(dt6, dict) and dt6.get("bids") and dt6.get("asks"):
+                store("KUC-XT", [[float(r[0]), float(r[0]) * float(r[1])] for r in dt6["bids"]],
+                      [[float(r[0]), float(r[0]) * float(r[1])] for r in dt6["asks"]])
 
-        tasks.extend([get_bns(), get_cb(), get_krk(), get_okx(), get_gate(), get_gold_extras()])
+        async def get_jpy_extras():
+            if sym != "USDJPY":
+                return
+            dv, dm = await asyncio.gather(
+                fetch_json(session, "https://server-prod.hz.vestmarkets.com/v2/depth?symbol=JPY-USD-PERP&limit=50", timeout=4.5),
+                fetch_json(session, "https://contract.mexc.com/api/v1/contract/depth/JPY_USDT?limit=50", timeout=4.5),
+                return_exceptions=True,
+            )
+            # Invert JPY/USD -> USD/JPY: JPY/USD asks become USD/JPY bids (1/p), JPY/USD bids become USD/JPY asks (1/p)!
+            if isinstance(dv, dict) and dv.get("bids") and dv.get("asks"):
+                jb = sorted([[1.0 / float(p), float(p) * float(q)] for p, q in dv["asks"] if float(p) > 0], key=lambda x: -x[0])
+                ja = sorted([[1.0 / float(p), float(p) * float(q)] for p, q in dv["bids"] if float(p) > 0], key=lambda x: x[0])
+                store("VEST", jb, ja)
+            dt_m = dm.get("data") if isinstance(dm, dict) else None
+            if isinstance(dt_m, dict) and dt_m.get("bids") and dt_m.get("asks"):
+                # MEXC JPY_USDT contractSize = 100 JPY -> USD notional = p * qty * 100
+                jb = sorted([[1.0 / float(r[0]), float(r[0]) * float(r[1]) * 100.0] for r in dt_m["asks"] if float(r[0]) > 0], key=lambda x: -x[0])
+                ja = sorted([[1.0 / float(r[0]), float(r[0]) * float(r[1]) * 100.0] for r in dt_m["bids"] if float(r[0]) > 0], key=lambda x: x[0])
+                store("MEXC", jb, ja)
+
+        tasks.extend([get_bns(), get_cb(), get_krk(), get_okx(), get_gate(), get_gold_extras(), get_jpy_extras()])
 
     await asyncio.gather(*tasks, return_exceptions=True)
     await asyncio.to_thread(STATE.rebuild_depth, sym)
@@ -1010,6 +1041,95 @@ async def ws_depth_byb():
                             last_pub[s] = now_t
         except Exception:
             await asyncio.sleep(3.0)
+
+
+async def ws_depth_okx():
+    """Real-time 100ms OKX 400-level Orderbook WebSocket for BTC, ETH, and XAU-USDT-SWAP!"""
+    url = "wss://ws.okx.com:8443/ws/v5/public"
+    okx_map = {SYMBOLS[s]["okx"]: (s, SYMBOLS[s]["okx_ct"]) for s in HOT_SYMS if SYMBOLS[s].get("okx")}
+    if not okx_map:
+        return
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s, _ in okx_map.values()}
+    last_pub: Dict[str, float] = {s: 0.0 for s, _ in okx_map.values()}
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
+                args = [{"channel": "books", "instId": iid} for iid in okx_map]
+                await ws.send(json.dumps({"op": "subscribe", "args": args}))
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    arg = msg.get("arg") or {}
+                    iid = arg.get("instId")
+                    if iid not in okx_map or not msg.get("data"):
+                        continue
+                    s, ct = okx_map[iid]
+                    bm, am = books[s]
+                    act = msg.get("action")
+                    if act == "snapshot":
+                        bm.clear(); am.clear()
+                    d = msg["data"][0]
+                    for r in d.get("bids", ()):
+                        p, q = float(r[0]), float(r[1])
+                        if q <= 0: bm.pop(p, None)
+                        else: bm[p] = q
+                    for r in d.get("asks", ()):
+                        p, q = float(r[0]), float(r[1])
+                        if q <= 0: am.pop(p, None)
+                        else: am[p] = q
+                    now_t = time.time()
+                    min_iv = 0.45 if STATE.clients.get(s) else 6.0
+                    if now_t - last_pub[s] < min_iv:
+                        continue
+                    if bm and am:
+                        best_b, best_a = max(bm.keys()), min(am.keys())
+                        if best_b < best_a:
+                            mid = 0.5 * (best_b + best_a)
+                            now_ms = int(now_t * 1000)
+                            b_arr = [[p, p * q * ct] for p, q in bm.items()]
+                            a_arr = [[p, p * q * ct] for p, q in am.items()]
+                            STATE.venue_books[s]["OKX"] = {"b": b_arr, "a": a_arr, "mid": mid, "ts": now_ms}
+                            STATE.ws_depth_ts[(s, "OKX")] = now_ms
+                            last_pub[s] = now_t
+        except Exception:
+            await asyncio.sleep(3.5)
+
+
+async def ws_liquidations():
+    """Real-time Binance Futures forced liquidation WebSocket (!forceOrder@arr) -> plots forced stop cascades!"""
+    url = "wss://fstream.binance.com/ws/!forceOrder@arr"
+    liq_map = {s: s for s in SYMBOLS if not SYMBOLS[s].get("no_bn")}
+    if "XAUUSDT" in SYMBOLS:
+        liq_map["PAXGUSDT"] = "XAUUSDT"
+    while True:
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+                STATE.ws_venues.add("LIQ")
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    o = msg.get("o")
+                    if not isinstance(o, dict):
+                        continue
+                    tgt = liq_map.get(o.get("s"))
+                    if not tgt:
+                        continue
+                    p = float(o.get("ap") or o.get("p") or 0.0)
+                    q = float(o.get("z") or o.get("q") or 0.0)
+                    if p <= 0 or q <= 0:
+                        continue
+                    # Liquidation order side SELL = longs liquidated (forced market sell); BUY = shorts liquidated (forced buy)
+                    is_sell = (o.get("S") == "SELL")
+                    ts_ms = int(o.get("T") or time.time() * 1000)
+                    usd = p * q
+                    if usd >= 5000.0:
+                        STATE.ram_big[tgt].insert(0, (ts_ms, p, round(usd, 1), 1 if is_sell else 0, "LIQ"))
+                        if len(STATE.ram_big[tgt]) > 400:
+                            del STATE.ram_big[tgt][400:]
+                        STATE.pending_big.append((tgt, ts_ms, p, round(usd, 1), 1 if is_sell else 0, "LIQ"))
+                        if STATE.clients.get(tgt):
+                            STATE.pending_ws_trades[tgt].append([p, round(usd, 1), 1 if is_sell else 0, ts_ms, "LIQ", 1])
+        except Exception:
+            STATE.ws_venues.discard("LIQ")
+            await asyncio.sleep(5.0)
 
 
 async def ws_depth_hl():
@@ -1276,7 +1396,9 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(fxssi_sentiment_loop()),
         asyncio.create_task(ws_depth_bnp()),
         asyncio.create_task(ws_depth_byb()),
+        asyncio.create_task(ws_depth_okx()),
         asyncio.create_task(ws_depth_hl()),
+        asyncio.create_task(ws_liquidations()),
         asyncio.create_task(depth_push_loop()),
         asyncio.create_task(orderbook_recorder_loop()),
         asyncio.create_task(db_flush_loop()),
