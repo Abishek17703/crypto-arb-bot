@@ -6,6 +6,21 @@ DOMAIN="${2:?missing domain}"
 touch /tmp/lighter_pause.flag
 BASE_URL="https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/${SHA}/orderflow_pro"
 
+echo "[0/5] Stopping & disabling all idle bots/services to free 100% CPU for OrderFlow Pro..."
+for svc in tokyo-telemetry.service breakout-8h.service lighter-go.service arena-go.service tick-collector.service; do
+  systemctl stop "$svc" 2>/dev/null || true
+  systemctl disable "$svc" 2>/dev/null || true
+done
+pkill -9 -f '/opt/crypto-arb-bot/arena_go' 2>/dev/null || true
+pkill -9 -f '/opt/crypto-arb-bot/tick_collector_go' 2>/dev/null || true
+pkill -9 -f '/opt/crypto-arb-bot/lighter_go_bot' 2>/dev/null || true
+pkill -9 -f 'telemetry_sync.py' 2>/dev/null || true
+pkill -9 -f 'breakout_8h_cloud.py' 2>/dev/null || true
+echo "=== CPU/MEM/TOP BEFORE START ==="
+uptime
+free -m
+ps aux --sort=-%cpu | head -n 8
+
 echo "[1/5] Downloading OrderFlow Pro (${SHA:0:7})..."
 mkdir -p /opt/orderflow-pro
 curl -fsSL "${BASE_URL}/server.py" -o /opt/orderflow-pro/server.py.new

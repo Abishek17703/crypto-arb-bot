@@ -53,6 +53,9 @@ SYMBOLS = {
     },
 }
 
+# Only keep continuous 24/7 L2 depth WebSockets & book polling on core markets (other coins load on-demand when viewed!)
+HOT_SYMS = ("BTCUSDT", "ETHUSDT", "XAUUSDT")
+
 TF_MS = {
     "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
     "4h": 14_400_000, "8h": 28_800_000, "12h": 43_200_000, "1d": 86_400_000,
@@ -764,15 +767,15 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
 
 
 async def ws_depth_bnp():
-    """Real-time 250ms Binance Futures L2 Orderbook WebSocket (low-CPU throttled snapshot)."""
-    streams = "/".join(f"{s.lower()}@depth@250ms" for s in SYMBOLS)
+    """Real-time 250ms Binance Futures L2 Orderbook WebSocket for HOT_SYMS (ultra-low CPU!)."""
+    streams = "/".join(f"{s.lower()}@depth@250ms" for s in HOT_SYMS)
     url = f"wss://fstream.binance.com/market/stream?streams={streams}"
-    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in SYMBOLS}
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in HOT_SYMS}
+    last_pub: Dict[str, float] = {s: 0.0 for s in HOT_SYMS}
 
     async def seed_all():
         async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowDepth/1.0"}) as session:
-            for s in SYMBOLS:
+            for s in HOT_SYMS:
                 d = await fetch_json(session, f"https://fapi.binance.com/fapi/v1/depth?symbol={s}&limit=1000", timeout=5.0)
                 if d and d.get("bids") and d.get("asks"):
                     bm = {float(p): float(q) for p, q in d["bids"] if float(q) > 0}
@@ -832,11 +835,11 @@ async def ws_depth_bnp():
 
 
 async def ws_depth_byb():
-    """Real-time Bybit Linear 200-level Orderbook WebSocket (low-CPU throttled snapshot)."""
+    """Real-time Bybit Linear 200-level Orderbook WebSocket for HOT_SYMS (ultra-low CPU!)."""
     url = "wss://stream.bybit.com/v5/public/linear"
-    args = [f"orderbook.200.{s}" for s in SYMBOLS]
-    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in SYMBOLS}
-    last_pub: Dict[str, float] = {s: 0.0 for s in SYMBOLS}
+    args = [f"orderbook.200.{s}" for s in HOT_SYMS]
+    books: Dict[str, Tuple[Dict[float, float], Dict[float, float]]] = {s: ({}, {}) for s in HOT_SYMS}
+    last_pub: Dict[str, float] = {s: 0.0 for s in HOT_SYMS}
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**23) as ws:
@@ -887,8 +890,8 @@ async def ws_depth_hl():
     while True:
         try:
             async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=2**22) as ws:
-                for cfg in SYMBOLS.values():
-                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": cfg["hl"], "nSigFigs": 4}}))
+                for s in HOT_SYMS:
+                    await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2Book", "coin": SYMBOLS[s]["hl"], "nSigFigs": 4}}))
                 async for raw in ws:
                     msg = json.loads(raw)
                     if msg.get("channel") != "l2Book":
@@ -961,16 +964,17 @@ async def orderbook_recorder_loop():
     async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowPro/1.0"}) as session:
         while True:
             include_heavy = (cycle % 2 == 0)
-            for sym in SYMBOLS:
+            active_syms = [s for s in SYMBOLS if s in HOT_SYMS or STATE.clients.get(s)]
+            for sym in active_syms:
                 await poll_symbol_books(session, sym, include_heavy)
-                await asyncio.sleep(0.6)
+                await asyncio.sleep(0.8)
             cycle += 1
-            await asyncio.sleep(9.0)
+            await asyncio.sleep(12.0)
 
 
 async def db_flush_loop():
     while True:
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(10.0)
         await asyncio.to_thread(STATE.flush_to_db)
 
 

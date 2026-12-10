@@ -38,6 +38,7 @@ jobs:
             exit 1
           fi
           echo "SELECTED_INST_ID=$INST_ID"
+          aws ec2 describe-instance-credit-specifications --instance-ids "$INST_ID" --query "InstanceCreditSpecifications[0].[InstanceId,CpuCredits]" --output text || true
           EIP=$(aws ec2 describe-addresses --filters "Name=instance-id,Values=$INST_ID" --query "Addresses[0].PublicIp" --output text)
           if [ -z "$EIP" ] || [ "$EIP" = "None" ]; then
             ALLOC_ID=$(aws ec2 allocate-address --domain vpc --query "AllocationId" --output text)
