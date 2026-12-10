@@ -56,6 +56,14 @@
   .wlist { background: #16191d; border-radius: 14px; overflow: hidden; }
   .wrow { display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-bottom: 1px solid #1f2329; font-size: 13px; }
   .wrow:last-child { border-bottom: none; }
+
+  .close-card { background: #1c1618; border: 1px solid #3f2226; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .close-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .close-title { font-size: 13px; font-weight: 600; color: #f87171; }
+  .close-sub { font-size: 11px; color: #9ca3af; }
+  .close-coins { display: flex; flex-wrap: wrap; gap: 6px; }
+  .close-pill { background: #261b1d; color: #fff; font-size: 13px; font-weight: 600; padding: 5px 10px; border-radius: 8px; }
+  .close-pill span { font-size: 10px; color: #9ca3af; font-weight: 500; margin-left: 4px; }
 </style>
 </head>
 <body>
@@ -175,20 +183,36 @@ function render() {
   document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m to close`;
 
   const liveOrders = (cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, 5) : [];
+  const exp48 = Array.isArray(d.expired_48h) ? d.expired_48h : [];
   const upOrders = Array.isArray(dv.orders) ? dv.orders.slice(0, 5) : [];
   const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
 
-  document.getElementById("cntLive").textContent = liveOrders.length ? String(liveOrders.length) : "";
+  const liveBadge = liveOrders.length + exp48.length;
+  document.getElementById("cntLive").textContent = liveBadge ? String(liveBadge) : "";
   document.getElementById("cntUp").textContent = upOrders.length ? String(upOrders.length) : "";
 
   let html = "";
   if (TAB === "live") {
+    if (exp48.length) {
+      html += `
+        <div class="close-card">
+          <div class="close-head">
+            <span class="close-title">Close at market · 48h expired</span>
+            <span class="close-sub">Max hold reached</span>
+          </div>
+          <div class="close-coins">
+            ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}</span></span>`).join("")}
+          </div>
+        </div>`;
+    }
     if (liveOrders.length) {
-      html = liveOrders.map(o => renderCard(o, true)).join("");
-    } else if (d.slots_full) {
-      html = `<div class="empty"><b>5/5 slots active</b>Calls paused until a trade closes</div>`;
-    } else {
-      html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
+      html += liveOrders.map(o => renderCard(o, true)).join("");
+    } else if (!exp48.length) {
+      if (d.slots_full) {
+        html = `<div class="empty"><b>5/5 slots active</b>Calls paused until a trade closes</div>`;
+      } else {
+        html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
+      }
     }
   } else {
     if (upOrders.length) {

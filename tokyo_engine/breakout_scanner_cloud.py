@@ -77,6 +77,7 @@ def track_active_slots(btc_ks, raw_map):
     e160 = ema_arr(btc_c, 160)
     open_pos = []
     open_before_closed = []
+    expired_48h = []
     start_bi = max(165, len(btc_ks) - 72)
 
     for bi in range(start_bi, len(btc_ks)):
@@ -95,7 +96,15 @@ def track_active_slots(btc_ks, raw_map):
             held = (t - p["entry_t"]) // 3_600_000
             hit_sl = (lo <= p["sl"]) if p["side"] == 1 else (hi >= p["sl"])
             hit_tp = (hi >= p["tp"]) if p["side"] == 1 else (lo <= p["tp"])
-            if not (hit_sl or hit_tp or (not is_live and held >= 48)):
+            if not hit_sl and not hit_tp and (not is_live and held >= 48):
+                if is_closed_bar:
+                    raw_c = p["sym"].replace("USDT", "")
+                    expired_48h.append({
+                        "coin": raw_c[4:] if raw_c.startswith("1000") else raw_c,
+                        "side": "LONG" if p["side"] == 1 else "SHORT",
+                        "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
+                    })
+            elif not (hit_sl or hit_tp):
                 still.append(p)
         open_pos = still
 
@@ -137,7 +146,7 @@ def track_active_slots(btc_ks, raw_map):
             held_syms.add(c["sym"])
             same_dir += 1
 
-    return open_before_closed, open_pos
+    return open_before_closed, open_pos, expired_48h
 
 
 def eval_bar(ks, idx: int):
@@ -217,7 +226,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         return {"ok": False, "error": "BTC klines unavailable"}
 
     live_map = {s: float(ks[-1][4]) for s, ks in raw_map.items()}
-    open_before_closed, open_now = track_active_slots(btc_ks, raw_map)
+    open_before_closed, open_now, expired_48h = track_active_slots(btc_ks, raw_map)
 
     def build_view(offset: int, active_pos: list) -> dict:
         btc_sub = btc_ks[:len(btc_ks) + offset + 1]
@@ -293,9 +302,37 @@ def scan_once(risk_usd: float = 15.0) -> dict:
     closed = build_view(-2, open_before_closed)
     developing = build_view(-1, open_now)
 
-    # Alert event logic for Android APK (silenced when 5/5 slots are full or >15m past close)
+    # Alert event logic for Android APK (entries + 48h expiry close calls; silenced >15m past close)
     alert_event = None
-    if closed["signal_active"] and sec_into_hr <= 900:
+    if expired_48h and closed["signal_active"] and sec_into_hr <= 900:
+        exp_txt = ", ".join(x["coin"] for x in expired_48h)
+        new_txt = ", ".join(o["coin"] for o in closed["orders"][:5])
+        side_lbl = "SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG"
+        alert_event = {
+            "id": f"close_and_open_{closed['bar_open_ms']}",
+            "kind": "close_and_open",
+            "title": f"CLOSE 48H + NEW {side_lbl}",
+            "body": f"Close: {exp_txt} | Open: {new_txt}",
+            "bar_open_ms": closed["bar_open_ms"],
+            "bar_close_ist": closed["bar_close_ist"],
+            "regime": closed["regime"],
+            "aligned_cnt": closed["aligned_cnt"],
+            "coins": [x["coin"] for x in expired_48h] + [o["coin"] for o in closed["orders"][:5]],
+        }
+    elif expired_48h and sec_into_hr <= 900:
+        exp_txt = ", ".join(x["coin"] for x in expired_48h)
+        alert_event = {
+            "id": f"close48h_{closed['bar_open_ms']}",
+            "kind": "close_48h",
+            "title": f"CLOSE NOW (48H): {exp_txt}",
+            "body": f"48h max hold reached — close {exp_txt} at market",
+            "bar_open_ms": closed["bar_open_ms"],
+            "bar_close_ist": closed["bar_close_ist"],
+            "regime": closed["regime"],
+            "aligned_cnt": len(expired_48h),
+            "coins": [x["coin"] for x in expired_48h],
+        }
+    elif closed["signal_active"] and sec_into_hr <= 900:
         coins_txt = ", ".join(o["coin"] for o in closed["orders"][:5])
         side_lbl = "SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG"
         alert_event = {
@@ -329,6 +366,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             "coin": (p["sym"].replace("USDT", "")[4:] if p["sym"].startswith("1000") else p["sym"].replace("USDT", "")),
             "side": "LONG" if p["side"] == 1 else "SHORT",
             "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
+            "hours_left": max(0, 48 - int((now_ms - p["entry_t"]) // 3_600_000)),
         }
         for p in open_now
     ]
@@ -341,6 +379,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         "secs_to_close": secs_to_close,
         "coins_scanned": len(raw_map),
         "active_slots": active_slots,
+        "expired_48h": expired_48h,
         "slots_full": (
             sum(1 for p in open_now if p["side"] == 1) >= 5
             or sum(1 for p in open_now if p["side"] == -1) >= 5
