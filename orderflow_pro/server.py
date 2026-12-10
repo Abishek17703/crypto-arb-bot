@@ -34,6 +34,11 @@ SYMBOLS = {
         "coin": "BTC", "base_step": 10.0, "book_step": 25.0, "whale_usd": 250000.0,
         "okx": "BTC-USDT-SWAP", "okx_ct": 0.01, "cb": "BTC-USD", "krk": "XBTUSD", "hl": "BTC",
     },
+    "XAUUSDT": {
+        "coin": "XAU", "base_step": 0.5, "book_step": 1.0, "whale_usd": 150000.0,
+        "okx": "XAU-USDT-SWAP", "okx_ct": 0.001, "cb": None, "krk": "PAXGUSD", "hl": "PAXG",
+        "bn_spot": "PAXGUSDT",
+    },
     "BNBUSDT": {
         "coin": "BNB", "base_step": 0.25, "book_step": 0.5, "whale_usd": 50000.0,
         "okx": "BNB-USDT-SWAP", "okx_ct": 0.01, "cb": None, "krk": None, "hl": "BNB",
@@ -478,7 +483,8 @@ async def ws_binance_perp():
 
 
 async def ws_binance_spot():
-    streams = "/".join(f"{s.lower()}@aggTrade" for s in SYMBOLS)
+    spot_to_sym = {cfg.get("bn_spot", s): s for s, cfg in SYMBOLS.items() if cfg.get("bn_spot", s)}
+    streams = "/".join(f"{sp.lower()}@aggTrade" for sp in spot_to_sym)
     url = f"wss://stream.binance.com:9443/stream?streams={streams}"
     while True:
         try:
@@ -488,7 +494,8 @@ async def ws_binance_spot():
                     msg = json.loads(raw)
                     d = msg.get("data")
                     if d and "p" in d:
-                        STATE.ingest_live_trade(d["s"], float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), "BN-S")
+                        target_sym = spot_to_sym.get(d["s"], d["s"])
+                        STATE.ingest_live_trade(target_sym, float(d["p"]), float(d["q"]), bool(d["m"]), int(d["T"]), "BN-S")
         except Exception:
             STATE.ws_venues.discard("BN-S")
             await asyncio.sleep(3)
@@ -679,7 +686,10 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
 
     if include_heavy:
         async def get_bns():
-            d = await fetch_json(session, f"https://api.binance.com/api/v3/depth?symbol={sym}&limit=1000", timeout=5.0)
+            sp_sym = cfg.get("bn_spot", sym)
+            if not sp_sym:
+                return
+            d = await fetch_json(session, f"https://api.binance.com/api/v3/depth?symbol={sp_sym}&limit=1000", timeout=5.0)
             if d and d.get("bids") and d.get("asks"):
                 store("BN-S", [[float(p), float(p) * float(q)] for p, q in d["bids"]],
                       [[float(p), float(p) * float(q)] for p, q in d["asks"]])
@@ -1124,7 +1134,8 @@ async def api_klines(
     if cached and (now - cached[0]) < 2.0:
         return JSONResponse(cached[1])
     base = "https://api.binance.com/api/v3/klines" if s_key == "spot" else "https://fapi.binance.com/fapi/v1/klines"
-    url = f"{base}?symbol={sym}&interval={tf}&limit={lim}"
+    q_sym = SYMBOLS[sym].get("bn_spot", sym) if s_key == "spot" else sym
+    url = f"{base}?symbol={q_sym}&interval={tf}&limit={lim}"
     async with aiohttp.ClientSession(headers={"User-Agent": "OrderFlowProKlines/1.0"}) as session:
         data = await fetch_json(session, url, timeout=6.0)
     if not isinstance(data, list) or not data:
