@@ -58,6 +58,7 @@ Type=simple
 WorkingDirectory=/opt/orderflow-pro
 Environment=HOST=127.0.0.1
 Environment=PORT=8765
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/opt/orderflow-pro/venv/bin/python -u /opt/orderflow-pro/server.py
 Restart=always
 RestartSec=3

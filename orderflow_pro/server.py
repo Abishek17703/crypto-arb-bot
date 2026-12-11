@@ -1,4 +1,5 @@
 import asyncio
+import ctypes
 import gc
 import gzip
 import json
@@ -23,7 +24,32 @@ from fastapi.responses import FileResponse, JSONResponse
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "orderflow.db"
 INDEX_PATH = BASE_DIR / "index.html"
-RAM_WINDOW_MS = 3 * 3_600_000  # Keep hot 3h in RAM (~35MB); older history served losslessly from SQLite!
+RAM_WINDOW_MS = 45 * 60_000  # Keep hot 45m in RAM (<2ms scalp reads); older history loads cleanly from SQLite!
+
+try:
+    _LIBC = ctypes.CDLL("libc.so.6")
+except Exception:
+    _LIBC = None
+
+
+def _trim_memory():
+    gc.collect()
+    if _LIBC is not None:
+        try:
+            _LIBC.malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _get_rss_mb() -> float:
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024.0, 1)
+    except Exception:
+        pass
+    return 0.0
 
 SYMBOLS = {
     "BTCUSDT": {
@@ -251,7 +277,7 @@ class RecorderState:
                 ).fetchall()
             conn.close()
             self.hm_memo.clear()
-            gc.collect()
+            _trim_memory()
         except Exception as e:
             print(f"[RAM warm load error] {e}")
 
@@ -275,14 +301,14 @@ class RecorderState:
                     del fps[old_t]
                     evicted += 1
             rb = self.ram_big.get(sym)
-            if rb and len(rb) > 300:
-                del rb[300:]
-        if len(self.hm_memo) > 16:
+            if rb and len(rb) > 150:
+                del rb[150:]
+        if len(self.hm_memo) > 4:
             self.hm_memo.clear()
-        if len(BUNDLE_BYTES_CACHE) > 16:
+        if len(BUNDLE_BYTES_CACHE) > 4:
             BUNDLE_BYTES_CACHE.clear()
-        if evicted > 0:
-            gc.collect()
+        if evicted > 0 or len(self.hm_memo) == 0:
+            _trim_memory()
 
     def _align_to_bnp(self, sym: str, price: float, venue: str) -> float:
         if venue == "BN-P":
@@ -739,7 +765,11 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
             return
         mid = 0.5 * (bids[0][0] + asks[0][0])
         if mid > 0:
-            STATE.venue_books[sym][venue] = {"b": bids, "a": asks, "mid": mid, "ts": now_ms}
+            lo, hi = mid * 0.95, mid * 1.05
+            fb = [r for r in bids if r[0] >= lo]
+            fa = [r for r in asks if r[0] <= hi]
+            if fb and fa:
+                STATE.venue_books[sym][venue] = {"b": fb, "a": fa, "mid": mid, "ts": now_ms}
 
     async def get_bnp():
         if cfg.get("no_bn") or now_ms - STATE.ws_depth_ts.get((sym, "BN-P"), 0) < 10_000:
@@ -849,8 +879,21 @@ async def poll_symbol_books(session: aiohttp.ClientSession, sym: str, include_he
                 return
             d = await fetch_json(session, f"https://api.exchange.coinbase.com/products/{cfg['cb']}/book?level=2", timeout=5.5)
             if d and d.get("bids") and d.get("asks"):
-                store("CB", [[float(r[0]), float(r[0]) * float(r[1])] for r in d["bids"]],
-                      [[float(r[0]), float(r[0]) * float(r[1])] for r in d["asks"]])
+                mid0 = 0.5 * (float(d["bids"][0][0]) + float(d["asks"][0][0]))
+                lo0, hi0 = mid0 * 0.95, mid0 * 1.05
+                cb_b, cb_a = [], []
+                for r in d["bids"]:
+                    p = float(r[0])
+                    if p < lo0:
+                        break
+                    cb_b.append([p, p * float(r[1])])
+                for r in d["asks"]:
+                    p = float(r[0])
+                    if p > hi0:
+                        break
+                    cb_a.append([p, p * float(r[1])])
+                if cb_b and cb_a:
+                    store("CB", cb_b, cb_a)
 
         async def get_krk():
             if not cfg["krk"]:
@@ -1499,6 +1542,7 @@ def build_status_ram(sym: str) -> dict:
         "backfill_last": STATE.backfill_status.get(sym),
         "exness_basis": STATE.exness_basis,
         "retail_sentiment": STATE.retail_sentiment.get(sym),
+        "rss_mb": _get_rss_mb(),
     }
 
 
