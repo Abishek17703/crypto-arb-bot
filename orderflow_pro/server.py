@@ -1448,6 +1448,27 @@ async def serve_index():
     return FileResponse(str(INDEX_PATH), headers={"Cache-Control": "no-cache"})
 
 
+USC_HTML_PATH = BASE_DIR / "usc.html"
+USC_STATUS_PATH = Path("/opt/exness-mt5/mt5/MQL5/Files/usc_bot_status.json")
+
+
+@app.get("/usc")
+async def serve_usc_ui():
+    return FileResponse(str(USC_HTML_PATH), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/usc")
+async def api_usc_status():
+    try:
+        if USC_STATUS_PATH.exists():
+            data = json.loads(USC_STATUS_PATH.read_text(encoding="utf-8", errors="ignore"))
+            data["ok"] = True
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"ok": False, "error": "waiting_for_mt5_heartbeat"}, headers={"Cache-Control": "no-store"})
+
+
 _KLINES_CACHE: Dict[Tuple[str, str, str, int], Tuple[float, list]] = {}
 
 

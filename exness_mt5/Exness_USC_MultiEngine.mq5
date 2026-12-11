@@ -493,35 +493,123 @@ void ScanH1(int idx)
       TryOpenEntry(sym, m7, false, 3.0 * atr14, 4.0 * atr14, "M6");
 }
 
-//--- Write lightweight JSON heartbeat to MQL5/Files/usc_bot_status.json
+//--- Escape JSON string safely
+string JsonEsc(string s)
+{
+   StringReplace(s, "\\", "\\\\");
+   StringReplace(s, "\"", "\\\"");
+   return s;
+}
+
+//--- Write live 3-second JSON telemetry (balance, equity, floating PnL, open positions, recent deals)
 void WriteHeartbeat()
 {
-   if(TimeCurrent() - g_lastHeartbeat < 30) return;
+   if(TimeCurrent() - g_lastHeartbeat < 3) return;
    g_lastHeartbeat = TimeCurrent();
 
    string symStr = "";
    for(int i = 0; i < g_symCount; i++)
       symStr += (i > 0 ? "," : "") + g_syms[i];
 
-   int h = FileOpen("usc_bot_status.json", FILE_WRITE | FILE_TXT | FILE_ANSI);
+   // Open positions array + floating PnL
+   string posJson = "[";
+   double floatPnl = 0.0;
+   int pAdded = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      string psym = PositionGetString(POSITION_SYMBOL);
+      bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      double op  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double cp  = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double sl  = PositionGetDouble(POSITION_SL);
+      double pnl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      long   ot  = PositionGetInteger(POSITION_TIME);
+      string cmt = JsonEsc(PositionGetString(POSITION_COMMENT));
+      floatPnl += pnl;
+      if(pAdded > 0) posJson += ",";
+      posJson += StringFormat(
+         "{\"ticket\":%I64u,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"open\":%.5f,\"cur\":%.5f,\"sl\":%.5f,\"pnl\":%.2f,\"ot\":%I64d,\"cmt\":\"%s\"}",
+         tk, psym, isBuy ? "BUY" : "SELL", vol, op, cp, sl, pnl, ot, cmt
+      );
+      pAdded++;
+   }
+   posJson += "]";
+
+   // Today's closed PnL + last 20 closed deals
+   MqlDateTime dtNow;
+   TimeGMT(dtNow);
+   dtNow.hour = 0; dtNow.min = 0; dtNow.sec = 0;
+   datetime dayStart = StructToTime(dtNow);
+   datetime fromHist = TimeCurrent() - 7 * 86400;
+   double todayPnl = 0.0;
+   int todayTrades = 0, todayWins = 0;
+   string dealsJson = "[";
+   int dAdded = 0;
+   if(HistorySelect(fromHist, TimeCurrent() + 3600))
+   {
+      int totalD = HistoryDealsTotal();
+      for(int i = totalD - 1; i >= 0; i--)
+      {
+         ulong dtk = HistoryDealGetTicket(i);
+         if(dtk == 0) continue;
+         long entryType = HistoryDealGetInteger(dtk, DEAL_ENTRY);
+         if(entryType != DEAL_ENTRY_OUT && entryType != DEAL_ENTRY_INOUT) continue;
+         double dpnl = HistoryDealGetDouble(dtk, DEAL_PROFIT) + HistoryDealGetDouble(dtk, DEAL_SWAP) + HistoryDealGetDouble(dtk, DEAL_COMMISSION);
+         datetime dtime = (datetime)HistoryDealGetInteger(dtk, DEAL_TIME);
+         if(dtime >= dayStart)
+         {
+            todayPnl += dpnl;
+            todayTrades++;
+            if(dpnl > 0.0) todayWins++;
+         }
+         if(dAdded < 20)
+         {
+            string dsym = HistoryDealGetString(dtk, DEAL_SYMBOL);
+            long dtype  = HistoryDealGetInteger(dtk, DEAL_TYPE);
+            double dlot = HistoryDealGetDouble(dtk, DEAL_VOLUME);
+            double dpx  = HistoryDealGetDouble(dtk, DEAL_PRICE);
+            string dcmt = JsonEsc(HistoryDealGetString(dtk, DEAL_COMMENT));
+            if(dAdded > 0) dealsJson += ",";
+            dealsJson += StringFormat(
+               "{\"t\":%I64d,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"px\":%.5f,\"pnl\":%.2f,\"cmt\":\"%s\"}",
+               (long)dtime, dsym, (dtype == DEAL_TYPE_SELL ? "BUY" : "SELL"), dlot, dpx, dpnl, dcmt
+            );
+            dAdded++;
+         }
+      }
+   }
+   dealsJson += "]";
+
+   int h = FileOpen("usc_bot_status.tmp", FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"symbols\":\"%s\"}\n",
+         "{\"ts\":%I64d,\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"symbols\":\"%s\",\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
          AccountInfoString(ACCOUNT_CURRENCY),
          AccountInfoDouble(ACCOUNT_BALANCE),
          AccountInfoDouble(ACCOUNT_EQUITY),
+         floatPnl,
+         todayPnl,
+         todayTrades,
+         todayWins,
          AccountInfoDouble(ACCOUNT_MARGIN),
+         AccountInfoDouble(ACCOUNT_MARGIN_FREE),
          PositionsTotal(),
          CountTotalCampaigns(),
          DailyLossCapHit() ? "true" : "false",
-         symStr
+         symStr,
+         posJson,
+         dealsJson
       );
       FileWriteString(h, json);
       FileClose(h);
+      FileMove("usc_bot_status.tmp", 0, "usc_bot_status.json", FILE_REWRITE);
    }
 }
 
@@ -546,7 +634,7 @@ int OnInit()
    ArrayResize(g_lastBarH1, g_symCount);  ArrayInitialize(g_lastBarH1, 0);
 
    g_dayStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
-   EventSetTimer(5);
+   EventSetTimer(3);
    PrintFormat("[USC-EA] Started on login=%I64d server=%s currency=%s balance=%.2f active_syms=%d base_lot=%.2f",
                AccountInfoInteger(ACCOUNT_LOGIN), AccountInfoString(ACCOUNT_SERVER),
                AccountInfoString(ACCOUNT_CURRENCY), AccountInfoDouble(ACCOUNT_BALANCE),

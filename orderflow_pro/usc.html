@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Exness USC Live</title>
+<style>
+  :root {
+    --bg: #0b0e11; --card: #12161c; --line: #1f2630;
+    --txt: #e6edf3; --mut: #7d8590; --g: #26a69a; --r: #ef5350; --b: #3b82f6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--txt);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    padding: 18px 14px 40px; max-width: 920px; margin: 0 auto;
+  }
+  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; gap: 10px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 15px; letter-spacing: -.01em; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mut); }
+  .dot.live { background: var(--g); box-shadow: 0 0 8px var(--g); }
+  .dot.stale { background: #f59e0b; }
+  .meta { color: var(--mut); font-size: 12px; display: flex; gap: 12px; align-items: center; }
+  .meta a { color: var(--mut); text-decoration: none; border: 1px solid var(--line); padding: 3px 8px; border-radius: 6px; }
+  .meta a:hover { color: var(--txt); border-color: #364152; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .lbl { color: var(--mut); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+  .val { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sub { color: var(--mut); font-size: 11px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .pos { color: var(--g); } .neg { color: var(--r); }
+  .sec { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
+  .sec-h { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--mut); }
+  .sec-h b { color: var(--txt); font-weight: 600; }
+  .wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 9px 12px; text-align: right; border-bottom: 1px solid #181e27; white-space: nowrap; }
+  th { font-size: 11px; font-weight: 500; color: var(--mut); text-transform: uppercase; letter-spacing: .03em; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  tr:last-child td { border-bottom: none; }
+  .tag { font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; display: inline-block; }
+  .buy { background: rgba(38,166,154,.16); color: var(--g); }
+  .sell { background: rgba(239,83,80,.16); color: var(--r); }
+  .eng { color: var(--mut); font-size: 11px; }
+  .empty { padding: 22px; text-align: center; color: var(--mut); font-size: 12px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; }
+  .pill { font-size: 11px; color: var(--mut); background: #0f1318; border: 1px solid var(--line); padding: 2px 8px; border-radius: 99px; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand">
+      <span id="dot" class="dot"></span>
+      <span>Exness USC Live</span>
+      <span id="acct" style="color:var(--mut);font-weight:400;font-size:12px;"></span>
+    </div>
+    <div class="meta">
+      <span id="sync">connecting…</span>
+      <a href="/">OrderFlow Pro</a>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="lbl">Balance</div>
+      <div id="balUsd" class="val">--</div>
+      <div id="balUsc" class="sub">-- USC</div>
+    </div>
+    <div class="card">
+      <div class="lbl">Live Equity</div>
+      <div id="eqUsd" class="val">--</div>
+      <div id="eqUsc" class="sub">-- USC</div>
+    </div>
+    <div class="card">
+      <div class="lbl">Live Floating PnL</div>
+      <div id="flUsd" class="val">--</div>
+      <div id="flUsc" class="sub">-- USC</div>
+    </div>
+    <div class="card">
+      <div class="lbl">Today Closed PnL</div>
+      <div id="tdUsd" class="val">--</div>
+      <div id="tdMeta" class="sub">0 trades</div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-h">
+      <b>Open Orders (<span id="openCnt">0</span>)</b>
+      <span id="campInfo">0 / 12 campaigns</span>
+    </div>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr><th>Symbol</th><th>Side</th><th>Lot</th><th>Entry</th><th>Live</th><th>Stop Loss</th><th>Engine</th><th>Live PnL</th></tr>
+        </thead>
+        <tbody id="openBody"><tr><td colspan="8" class="empty">No open positions — scanning 7 pairs…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-h">
+      <b>Recent Closed Orders</b>
+      <span id="capInfo">2% daily cap: OK</span>
+    </div>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Symbol</th><th>Side</th><th>Lot</th><th>Exit</th><th>Engine</th><th>PnL</th></tr>
+        </thead>
+        <tbody id="closedBody"><tr><td colspan="7" class="empty">No closed trades yet</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-h"><b>Active Scanner</b><span>0.01 lot · 5 engines · 4-step risk-free pyramid</span></div>
+    <div id="syms" class="pills"></div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmtUsd = usc => {
+  const v = usc / 100;
+  return (v >= 0 ? "$" : "-$") + Math.abs(v).toFixed(2);
+};
+const fmtSignedUsd = usc => {
+  const v = usc / 100;
+  return (v > 0 ? "+$" : v < 0 ? "-$" : "$") + Math.abs(v).toFixed(2);
+};
+const fmtSignedUsc = usc => (usc > 0 ? "+" : "") + usc.toFixed(2) + " USC";
+const cls = v => v > 0 ? "pos" : v < 0 ? "neg" : "";
+const fmtPx = (sym, px) => {
+  if (!px) return "--";
+  if (sym.includes("JPY")) return px.toFixed(3);
+  if (sym.includes("XAU") || sym.includes("BTC") || sym.includes("ETH") || sym.includes("XAG")) return px.toFixed(2);
+  return px.toFixed(5);
+};
+const fmtEng = cmt => (cmt || "").split("|")[0] || "--";
+const fmtTime = ts => {
+  if (!ts) return "--";
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+};
+
+async function tick() {
+  try {
+    const r = await fetch("/api/usc", { cache: "no-store" });
+    const d = await r.json();
+    if (!d || !d.ok) throw new Error("waiting");
+
+    const age = Math.max(0, Math.round(Date.now() / 1000 - (d.ts || 0)));
+    $("dot").className = "dot " + (age < 25 ? "live" : "stale");
+    $("sync").textContent = age < 25 ? `synced ${age}s ago` : `stale ${age}s ago`;
+    $("acct").textContent = `${d.server || ""} · #${d.login || ""}`;
+
+    const bal = +d.balance || 0;
+    const eq  = +d.equity || 0;
+    const fl  = (d.floating_pnl !== undefined) ? +d.floating_pnl : (eq - bal);
+    const td  = +d.today_pnl || 0;
+
+    $("balUsd").textContent = fmtUsd(bal);
+    $("balUsc").textContent = `${bal.toFixed(2)} USC`;
+    $("eqUsd").textContent  = fmtUsd(eq);
+    $("eqUsc").textContent  = `${eq.toFixed(2)} USC · margin ${(+(d.margin||0)/100).toFixed(2)}$`;
+
+    $("flUsd").textContent  = fmtSignedUsd(fl);
+    $("flUsd").className    = "val " + cls(fl);
+    $("flUsc").textContent  = fmtSignedUsc(fl);
+
+    $("tdUsd").textContent  = fmtSignedUsd(td);
+    $("tdUsd").className    = "val " + cls(td);
+    const tr = d.today_trades || 0, wn = d.today_wins || 0;
+    $("tdMeta").textContent = `${tr} trades` + (tr ? ` · ${Math.round(wn * 100 / tr)}% WR` : "");
+
+    $("capInfo").textContent = d.daily_cap_hit ? "2% daily cap: PAUSED" : "2% daily cap: OK";
+    $("capInfo").className = d.daily_cap_hit ? "neg" : "";
+
+    const pos = Array.isArray(d.positions) ? d.positions : [];
+    $("openCnt").textContent = pos.length;
+    $("campInfo").textContent = `${d.campaigns || 0} / 12 campaigns`;
+    $("openBody").innerHTML = pos.length ? pos.map(p => `
+      <tr>
+        <td><b>${p.sym}</b></td>
+        <td><span class="tag ${p.side === "BUY" ? "buy" : "sell"}">${p.side}</span></td>
+        <td>${(+p.lot).toFixed(2)}</td>
+        <td>${fmtPx(p.sym, +p.open)}</td>
+        <td>${fmtPx(p.sym, +p.cur)}</td>
+        <td>${fmtPx(p.sym, +p.sl)}</td>
+        <td class="eng">${fmtEng(p.cmt)}</td>
+        <td class="${cls(+p.pnl)}"><b>${fmtSignedUsd(+p.pnl)}</b> <span class="eng">(${(+p.pnl).toFixed(1)}c)</span></td>
+      </tr>`).join("") : `<tr><td colspan="8" class="empty">No open orders — scanning 7 pairs…</td></tr>`;
+
+    const cl = Array.isArray(d.closed) ? d.closed : [];
+    $("closedBody").innerHTML = cl.length ? cl.map(c => `
+      <tr>
+        <td class="eng">${fmtTime(c.t)}</td>
+        <td><b>${c.sym}</b></td>
+        <td><span class="tag ${c.side === "BUY" ? "buy" : "sell"}">${c.side}</span></td>
+        <td>${(+c.lot).toFixed(2)}</td>
+        <td>${fmtPx(c.sym, +c.px)}</td>
+        <td class="eng">${fmtEng(c.cmt)}</td>
+        <td class="${cls(+c.pnl)}"><b>${fmtSignedUsd(+c.pnl)}</b> <span class="eng">(${(+c.pnl).toFixed(1)}c)</span></td>
+      </tr>`).join("") : `<tr><td colspan="7" class="empty">No closed trades yet</td></tr>`;
+
+    const syms = (d.symbols || "").split(",").filter(Boolean);
+    $("syms").innerHTML = syms.map(s => `<span class="pill">${s}</span>`).join("");
+  } catch (e) {
+    $("dot").className = "dot";
+    $("sync").textContent = "reconnecting…";
+  }
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>
