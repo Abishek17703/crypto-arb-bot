@@ -33,18 +33,27 @@ if [ ! -f "${TERM_EXE}" ]; then
     "https://download.mql5.com/cdn/web/exness.technologies.ltd/mt5/exness5setup.exe" \
     -o "${INSTALLER}"
 
-  echo "[MT5] Running silent Exness MT5 installer (/auto)..."
-  wine "${INSTALLER}" /auto >/tmp/mt5_install.log 2>&1 &
+  echo "[MT5] Running silent Exness MT5 installer (/auto) under $(wine --version)..."
+  WINEDEBUG=err+all wine "${INSTALLER}" /auto >/tmp/mt5_install.log 2>&1 &
   INST_PID=$!
 
   # Poll up to 180s until terminal64.exe finishes downloading & writing
   FOUND_DIR=""
   for i in $(seq 1 90); do
-    CAND=$(find "${WINEPREFIX}/drive_c" -maxdepth 4 -name "terminal64.exe" 2>/dev/null | head -n 1 || true)
+    CAND=$(find "${WINEPREFIX}/drive_c" -maxdepth 5 -iname "terminal64.exe" 2>/dev/null | head -n 1 || true)
     if [ -n "${CAND}" ] && [ -s "${CAND}" ]; then
-      # Wait a few seconds after terminal64.exe appears for DLLs/servers to settle
-      sleep 12
+      # Wait until installer exits or file settles
+      sleep 15
       FOUND_DIR=$(dirname "${CAND}")
+      break
+    fi
+    # If installer exited early without creating terminal64.exe, stop waiting
+    if ! kill -0 "$INST_PID" 2>/dev/null; then
+      sleep 2
+      CAND=$(find "${WINEPREFIX}/drive_c" -maxdepth 5 -iname "terminal64.exe" 2>/dev/null | head -n 1 || true)
+      if [ -n "${CAND}" ] && [ -s "${CAND}" ]; then
+        FOUND_DIR=$(dirname "${CAND}")
+      fi
       break
     fi
     sleep 2
@@ -56,7 +65,8 @@ if [ ! -f "${TERM_EXE}" ]; then
 
   if [ -z "${FOUND_DIR}" ]; then
     echo "[MT5] ERROR: terminal64.exe not found after install!"
-    cat /tmp/mt5_install.log 2>/dev/null | tail -n 30 || true
+    cat /tmp/mt5_install.log 2>/dev/null | tail -n 40 || true
+    find "${WINEPREFIX}/drive_c/Program Files" -maxdepth 3 2>/dev/null || true
     exit 1
   fi
 

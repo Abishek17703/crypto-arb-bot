@@ -10,8 +10,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-        ca-certificates curl xvfb xauth procps \
-        wine64 wine libgnutls30 fonts-liberation && \
+        ca-certificates curl gnupg xvfb xauth procps xdotool fonts-liberation && \
+    mkdir -pm755 /etc/apt/keyrings && \
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
+    curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources -o /etc/apt/sources.list.d/winehq-bookworm.sources && \
+    dpkg --add-architecture i386 && \
+    apt-get update -qq && \
+    apt-get install -y -qq --install-recommends winehq-stable && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
@@ -22,7 +27,6 @@ RUN tr -d '\r' < /opt/mt5_scripts/entrypoint.sh > /opt/mt5_scripts/entrypoint.sh
     mv /opt/mt5_scripts/entrypoint.sh.lf /opt/mt5_scripts/entrypoint.sh && \
     chmod +x /opt/mt5_scripts/entrypoint.sh
 
-# Pre-initialize Wine64 Win10 prefix & pre-install official 64-bit Exness MT5 during fast CI build
 RUN /opt/mt5_scripts/entrypoint.sh install_only
 
 ENTRYPOINT ["/opt/mt5_scripts/entrypoint.sh"]
