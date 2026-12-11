@@ -16,12 +16,9 @@ RUN apt-get update -qq && \
     mkdir -pm755 /etc/apt/keyrings && \
     curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
     curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources -o /etc/apt/sources.list.d/winehq-bookworm.sources && \
+    dpkg --add-architecture i386 && \
     apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends wine-stable-amd64 && \
-    WDIR=$(dirname "$(find /opt /usr -name wineserver 2>/dev/null | head -n 1)") && \
-    echo "Wine bin dir: $WDIR" && ls -la "$WDIR" && \
-    for b in wine wine64 wineboot wineserver; do [ -e "$WDIR/$b" ] && ln -sf "$WDIR/$b" "/usr/local/bin/$b" || true; done && \
-    ( [ -x /usr/local/bin/wine ] || ln -sf /usr/local/bin/wine64 /usr/local/bin/wine ) && \
+    apt-get install -y -qq --no-install-recommends winehq-stable && \
     wine --version && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
