@@ -18,11 +18,10 @@ RUN apt-get update -qq && \
     curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources -o /etc/apt/sources.list.d/winehq-bookworm.sources && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends wine-stable-amd64 && \
-    ( [ -x /opt/wine-stable/bin/wine ] || ln -sf /opt/wine-stable/bin/wine64 /opt/wine-stable/bin/wine ) && \
-    ln -sf /opt/wine-stable/bin/wine /usr/local/bin/wine && \
-    ln -sf /opt/wine-stable/bin/wine64 /usr/local/bin/wine64 && \
-    ln -sf /opt/wine-stable/bin/wineboot /usr/local/bin/wineboot && \
-    ln -sf /opt/wine-stable/bin/wineserver /usr/local/bin/wineserver && \
+    WDIR=$(dirname "$(find /opt /usr -name wineserver 2>/dev/null | head -n 1)") && \
+    echo "Wine bin dir: $WDIR" && ls -la "$WDIR" && \
+    for b in wine wine64 wineboot wineserver; do [ -e "$WDIR/$b" ] && ln -sf "$WDIR/$b" "/usr/local/bin/$b" || true; done && \
+    ( [ -x /usr/local/bin/wine ] || ln -sf /usr/local/bin/wine64 /usr/local/bin/wine ) && \
     wine --version && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
