@@ -132,18 +132,17 @@ jobs:
               ]}')
           elif [ "${{ inputs.action }}" = "mt5_status" ]; then
             SSM_JSON=$(jq -nc '{commands:[
-              "sudo docker rmi exness-mt5:latest 2>/dev/null || true",
-              "echo === SERVICE & CONTAINER ===",
+              "echo === SERVICE AND CONTAINER ===",
               "systemctl is-active exness-mt5.service || true",
               "sudo docker stats --no-stream exness-mt5 || true",
-              "sudo docker exec exness-mt5 ps -eo pid,rss,comm --sort=-rss 2>/dev/null | head -n 10 || true",
+              "sudo docker exec exness-mt5 ps -eo pid,rss,comm --sort=-rss 2>/dev/null | head -n 12 || true",
               "echo === USC BOT HEARTBEAT ===",
-              "sudo cat /opt/exness-mt5/mt5/MQL5/Files/usc_bot_status.json 2>/dev/null || echo (no_heartbeat_yet)",
-              "echo === MT5 TERMINAL LOGS (UTF16->UTF8) ===",
+              "sudo cat /opt/exness-mt5/mt5/MQL5/Files/usc_bot_status.json 2>/dev/null || echo no_heartbeat_yet",
+              "echo === MT5 TERMINAL LOGS ===",
               "for f in $(sudo find /opt/exness-mt5/mt5/logs /opt/exness-mt5/mt5/Logs -type f 2>/dev/null | sort | tail -n 2); do echo \"--- $f ---\"; sudo iconv -f UTF-16LE -t UTF-8 \"$f\" 2>/dev/null | tail -n 25 || sudo tail -n 25 \"$f\"; done",
-              "echo === MT5 EXPERT LOGS (UTF16->UTF8) ===",
+              "echo === MT5 EXPERT LOGS ===",
               "for f in $(sudo find /opt/exness-mt5/mt5/MQL5/Logs -type f 2>/dev/null | sort | tail -n 2); do echo \"--- $f ---\"; sudo iconv -f UTF-16LE -t UTF-8 \"$f\" 2>/dev/null | tail -n 25 || sudo tail -n 25 \"$f\"; done",
-              "echo === DISK & RAM ===",
+              "echo === DISK AND RAM ===",
               "df -h /",
               "free -m"
             ]}')
