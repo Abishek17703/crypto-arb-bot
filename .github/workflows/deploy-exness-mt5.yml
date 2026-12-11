@@ -29,7 +29,7 @@ jobs:
         if: ${{ inputs.action == 'install_mt5' }}
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          IMAGE="ghcr.io/abishek17703/exness-mt5:latest"
+          IMAGE="ghcr.io/abishek17703/crypto-arb-bot:mt5"
           docker build -t "$IMAGE" exness_mt5/
           docker push "$IMAGE"
 
@@ -101,7 +101,7 @@ jobs:
                 "sudo chmod 600 /opt/exness-mt5/.env",
                 ("echo " + ($tok|@sh) + " | sudo docker login ghcr.io -u " + ($act|@sh) + " --password-stdin || true"),
                 ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
-                "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/exness-mt5:latest"
+                "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/crypto-arb-bot:mt5"
               ]}')
           elif [ "${{ inputs.action }}" = "configure_mt5" ]; then
             SSM_JSON=$(jq -nc \

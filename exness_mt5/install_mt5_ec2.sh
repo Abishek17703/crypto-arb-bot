@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE="${1:-ghcr.io/abishek17703/exness-mt5:latest}"
+IMAGE="${1:-ghcr.io/abishek17703/crypto-arb-bot:mt5}"
 DATA_DIR="/opt/exness-mt5/mt5"
 ENV_FILE="/opt/exness-mt5/.env"
 
