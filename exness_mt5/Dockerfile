@@ -17,7 +17,7 @@ RUN apt-get update -qq && \
     curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key && \
     curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources -o /etc/apt/sources.list.d/winehq-bookworm.sources && \
     apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends wine-stable-amd64 wine-stable && \
+    apt-get install -y -qq --no-install-recommends wine-stable-amd64 && \
     ln -sf /opt/wine-stable/bin/wine /usr/local/bin/wine && \
     ln -sf /opt/wine-stable/bin/wineboot /usr/local/bin/wineboot && \
     ln -sf /opt/wine-stable/bin/wineserver /usr/local/bin/wineserver && \
