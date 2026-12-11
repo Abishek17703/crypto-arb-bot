@@ -18,9 +18,12 @@ RUN apt-get update -qq && \
     curl -fsSL https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources -o /etc/apt/sources.list.d/winehq-bookworm.sources && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends wine-stable-amd64 && \
+    ( [ -x /opt/wine-stable/bin/wine ] || ln -sf /opt/wine-stable/bin/wine64 /opt/wine-stable/bin/wine ) && \
     ln -sf /opt/wine-stable/bin/wine /usr/local/bin/wine && \
+    ln -sf /opt/wine-stable/bin/wine64 /usr/local/bin/wine64 && \
     ln -sf /opt/wine-stable/bin/wineboot /usr/local/bin/wineboot && \
     ln -sf /opt/wine-stable/bin/wineserver /usr/local/bin/wineserver && \
+    wine --version && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
@@ -40,9 +43,9 @@ RUN tr -d '\r' < /opt/mt5_scripts/entrypoint.sh > /opt/mt5_scripts/entrypoint.sh
 # Fast bounded Wine64 Win10 prefix init (NEVER uses wineserver -w so it cannot hang!)
 RUN (Xvfb :99 -screen 0 800x600x16 -nolisten tcp & \
      XPID=$!; sleep 1; \
-     timeout 25 wineboot --init >/dev/null 2>&1 || true; \
-     timeout 10 wine reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f >/dev/null 2>&1 || true; \
-     wineserver -k >/dev/null 2>&1 || true; \
+     timeout 25 wine wineboot --init || true; \
+     timeout 10 wine reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f || true; \
+     wineserver -k || true; \
      kill $XPID 2>/dev/null || true) && \
     ls -la /opt/wineprefix/system.reg
 
