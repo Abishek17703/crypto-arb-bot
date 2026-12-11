@@ -106,26 +106,28 @@ jobs:
           elif [ "${{ inputs.action }}" = "configure_mt5" ]; then
             SSM_JSON=$(jq -nc \
               --arg sha "$GITHUB_SHA" \
+              --arg tok "${{ secrets.GITHUB_TOKEN }}" \
+              --arg act "${{ github.actor }}" \
               --arg login "${{ secrets.EXNESS_MT5_LOGIN }}" \
               --arg pass "${{ secrets.EXNESS_MT5_PASSWORD }}" \
               --arg srv "${{ secrets.EXNESS_MT5_SERVER }}" \
               '{commands:[
                 "set -e",
+                "sudo pkill -9 -f docker-buildx 2>/dev/null || true",
+                "sudo docker builder prune -af >/dev/null 2>&1 || true",
+                "sudo docker image prune -f >/dev/null 2>&1 || true",
+                "echo === DISK AFTER PRUNE ===",
+                "df -h /",
+                "sudo docker images",
+                ("if ! sudo docker image inspect ghcr.io/abishek17703/crypto-arb-bot:mt5 >/dev/null 2>&1; then echo " + ($tok|@sh) + " | sudo docker login ghcr.io -u " + ($act|@sh) + " --password-stdin || true; sudo docker pull ghcr.io/abishek17703/crypto-arb-bot:mt5; fi"),
                 "sudo mkdir -p /opt/exness-mt5/mt5/MQL5/Experts",
                 ("sudo curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/Exness_USC_MultiEngine.ex5 -o /opt/exness-mt5/mt5/MQL5/Experts/Exness_USC_MultiEngine.ex5"),
                 ("printf \"MT5_LOGIN=%s\\nMT5_PASSWORD=%s\\nMT5_SERVER=%s\\nMT5_EA_NAME=Exness_USC_MultiEngine\\nMT5_EA_SYMBOL=XAUUSDc\\nMT5_EA_PERIOD=M1\\n\" " + ($login|@sh) + " " + ($pass|@sh) + " " + ($srv|@sh) + " | sudo tee /opt/exness-mt5/.env >/dev/null"),
                 "sudo chmod 600 /opt/exness-mt5/.env",
-                "sudo systemctl restart exness-mt5.service",
-                "sleep 25",
-                "systemctl is-active exness-mt5.service",
-                "echo === USC BOT HEARTBEAT ===",
-                "sudo cat /opt/exness-mt5/mt5/MQL5/Files/usc_bot_status.json 2>/dev/null || echo waiting_for_heartbeat",
-                "echo === MT5 EXPERT LOGS ===",
-                "sudo find /opt/exness-mt5/mt5/MQL5/Logs -type f -exec tail -n 15 {} + 2>/dev/null || true",
-                "echo === MT5 TERMINAL LOGS ===",
-                "sudo find /opt/exness-mt5/mt5/logs -type f -exec tail -n 15 {} + 2>/dev/null || true",
-                "docker stats --no-stream exness-mt5 || true",
-                "free -m"
+                ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
+                "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/crypto-arb-bot:mt5",
+                "echo === DOCKER LOGS ===",
+                "sudo docker logs --tail 25 exness-mt5 2>&1 || true"
               ]}')
           else
             SSM_JSON=$(jq -nc '{commands:[
