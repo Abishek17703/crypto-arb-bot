@@ -15,6 +15,10 @@
   .actions { display: flex; gap: 14px; align-items: center; }
   .ghost { border: none; background: transparent; color: #9ca3af; font-size: 13px; font-weight: 500; padding: 6px 2px; cursor: pointer; }
   .ghost:active { color: #ffffff; }
+  .slot-btn { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 8px; border: 1px solid #1f3d2b; background: #112218; color: #4ade80; cursor: pointer; }
+  .slot-btn.full { border-color: #4a3718; background: #261d0f; color: #fbbf24; }
+  .slot-btn:active { opacity: 0.75; }
+  .tag-chop { font-size: 10px; font-weight: 600; color: #fbbf24; background: #261d0f; padding: 2px 6px; border-radius: 6px; }
 
   .meta-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; font-size: 12px; color: #8b929e; }
   .reg-sh { color: #f87171; font-weight: 600; }
@@ -70,7 +74,8 @@
 <div class="top">
   <div class="title">Breakout</div>
   <div class="actions">
-    <button class="ghost" id="btnCall">Test Call</button>
+    <button class="slot-btn" id="btnSlot">Flat</button>
+    <button class="ghost" id="btnCall">Test</button>
     <button class="ghost" id="btnRef">Refresh</button>
   </div>
 </div>
@@ -151,6 +156,7 @@ function renderCard(o, isClosed) {
           <span class="coin">${o.coin}</span>
           <span class="entry-px num" onclick="copyEntry(this,'${o.entry_str}')">${o.entry_str}</span>
           <span class="${isSh ? "side-sh" : "side-lg"}">${o.side}</span>
+          ${o.tag === "CHOP" ? `<span class="tag-chop">CHOP</span>` : ""}
         </div>
         ${rightMeta}
       </div>
@@ -182,9 +188,18 @@ function render() {
   document.getElementById("btcTxt").textContent = `BTC ${dv.btc_px ? Math.round(dv.btc_px).toLocaleString() : "--"}`;
   document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m to close`;
 
-  const liveOrders = (cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, 5) : [];
+  const maxSlots = d.max_slots || 4;
+  const userFull = !!d.user_full;
+  const dailyPaused = !!d.daily_paused;
+  const slotBtn = document.getElementById("btnSlot");
+  if (slotBtn && !slotBtn.dataset.busy) {
+    slotBtn.textContent = userFull ? "Full · Muted" : "Flat";
+    slotBtn.className = userFull ? "slot-btn full" : "slot-btn";
+  }
+
+  const liveOrders = (!userFull && !dailyPaused && cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, maxSlots) : [];
   const exp48 = Array.isArray(d.expired_48h) ? d.expired_48h : [];
-  const upOrders = Array.isArray(dv.orders) ? dv.orders.slice(0, 5) : [];
+  const upOrders = (!userFull && !dailyPaused && Array.isArray(dv.orders)) ? dv.orders.slice(0, maxSlots) : [];
   const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
 
   const liveBadge = liveOrders.length + exp48.length;
@@ -208,8 +223,10 @@ function render() {
     if (liveOrders.length) {
       html += liveOrders.map(o => renderCard(o, true)).join("");
     } else if (!exp48.length) {
-      if (d.slots_full) {
-        html = `<div class="empty"><b>5/5 slots active</b>Calls paused until a trade closes</div>`;
+      if (dailyPaused) {
+        html = `<div class="empty"><b>Paused for today (2 SLs hit)</b>Resumes at 05:30 IST tomorrow</div>`;
+      } else if (userFull) {
+        html = `<div class="empty"><b>${maxSlots}/${maxSlots} Full · Calls muted</b>Tap "Full · Muted" above when a slot opens</div>`;
       } else {
         html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
       }
@@ -249,6 +266,25 @@ document.getElementById("tabUp").onclick = () => {
   document.getElementById("tabUp").classList.add("on");
   document.getElementById("tabLive").classList.remove("on");
   render();
+};
+document.getElementById("btnSlot").onclick = async () => {
+  if (!LAST_DATA || !LAST_DATA.slotControlUrl) return;
+  const btn = document.getElementById("btnSlot");
+  const nextFull = !LAST_DATA.user_full;
+  btn.dataset.busy = "1";
+  btn.textContent = "...";
+  try {
+    await fetch(LAST_DATA.slotControlUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ full: nextFull, ts: Date.now() }),
+    });
+    LAST_DATA.user_full = nextFull;
+    LAST_DATA.slots_full = nextFull;
+  } catch (_) {}
+  delete btn.dataset.busy;
+  render();
+  setTimeout(poll, 3500);
 };
 document.getElementById("btnCall").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();

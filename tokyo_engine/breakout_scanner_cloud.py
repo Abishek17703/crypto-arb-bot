@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""24/7 Cloud Dual-EMA 42-Coin 1h Breakout Scanner Daemon (AWS Tokyo EC2 -> S3 JSON)."""
+"""24/7 Cloud Dual-EMA + CHOP_IDIO 42-Coin 1h Breakout Scanner Daemon (AWS Tokyo EC2 -> S3 JSON).
+Upgraded to blind-verified 4-slot Top-4 coil ranker + CHOP_IDIO Standby breakouts + 2-loss daily pause + 1-tap Full/Flat control.
+"""
 import concurrent.futures
 import json
 import math
@@ -9,11 +11,21 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+try:
+    import boto3
+except Exception:
+    boto3 = None
+
 BUCKET = os.environ.get("S3_BUCKET", "crypto-arb-bot-tokyo-bin-767579108352")
 REGION = os.environ.get("AWS_REGION", "ap-northeast-1")
 S3_KEY = "breakout-scanner-live.json"
+CONTROL_KEY = "breakout-slot-control.json"
 LOCAL_OUT = "/tmp/breakout-scanner-live.json"
 IST = timezone(timedelta(hours=5, minutes=30))
+
+# Blind-verified optimal config (4 slots x $18.75 = $75 max batch risk on $5K)
+MAX_SLOTS = 4
+RISK_PER_TRADE_USD = 18.75
 
 SCANNER_42_COINS = [
     "1000BONKUSDT", "1000FLOKIUSDT", "1000PEPEUSDT", "1000SHIBUSDT",
@@ -25,6 +37,56 @@ SCANNER_42_COINS = [
     "TAOUSDT", "TIAUSDT", "TRXUSDT", "UNIUSDT", "WIFUSDT", "WLDUSDT",
     "XRPUSDT", "ZECUSDT",
 ]
+
+_S3_CLIENT = None
+_PRESIGN_CACHE = {"url": "", "exp": 0.0}
+
+
+def get_s3():
+    global _S3_CLIENT
+    if _S3_CLIENT is None and boto3 is not None:
+        _S3_CLIENT = boto3.client("s3", region_name=REGION)
+    return _S3_CLIENT
+
+
+def get_control_put_url() -> str:
+    now = time.time()
+    if _PRESIGN_CACHE["url"] and now < _PRESIGN_CACHE["exp"] - 3600:
+        return _PRESIGN_CACHE["url"]
+    s3 = get_s3()
+    if s3 is None:
+        return ""
+    try:
+        url = s3.generate_presigned_url(
+            "put_object",
+            Params={"Bucket": BUCKET, "Key": CONTROL_KEY, "ContentType": "text/plain"},
+            ExpiresIn=604800,
+        )
+        _PRESIGN_CACHE["url"] = url
+        _PRESIGN_CACHE["exp"] = now + 604800
+        return url
+    except Exception:
+        return ""
+
+
+def read_slot_control() -> dict:
+    """Read user's 1-tap Flat/Full toggle from S3 (auto-expires Full after 48h safety cap)."""
+    default = {"full": False, "ts": 0, "coins": []}
+    s3 = get_s3()
+    if s3 is not None:
+        try:
+            obj = s3.get_object(Bucket=BUCKET, Key=CONTROL_KEY)
+            d = json.loads(obj["Body"].read().decode("utf-8"))
+            if isinstance(d, dict):
+                full = bool(d.get("full", False))
+                ts = int(d.get("ts", 0))
+                # Safety auto-reset if user forgot to unmute for > 48h
+                if full and ts > 0 and (int(time.time() * 1000) - ts) > 48 * 3_600_000:
+                    full = False
+                return {"full": full, "ts": ts, "coins": d.get("coins", [])}
+        except Exception:
+            pass
+    return default
 
 
 def fmt_ist(ms: int) -> str:
@@ -44,13 +106,13 @@ def fmt_px(p: float) -> str:
 
 
 def fetch_klines(sym: str):
-    lim = 400 if sym == "BTCUSDT" else 100
+    lim = 400 if sym == "BTCUSDT" else 120
     url = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval=1h&limit={lim}"
-    req = urllib.request.Request(url, headers={"User-Agent": "BreakoutCloudScanner/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "BreakoutCloudScanner/2.0"})
     try:
         with urllib.request.urlopen(req, timeout=6) as r:
             data = json.loads(r.read().decode("utf-8"))
-            if isinstance(data, list) and len(data) >= 25:
+            if isinstance(data, list) and len(data) >= 60:
                 return sym, data
     except Exception:
         pass
@@ -69,87 +131,12 @@ def ema_last(vals, period: int) -> float:
     return ema_arr(vals, period)[-1]
 
 
-def track_active_slots(btc_ks, raw_map):
-    """Deterministically replay the last 72h to track still-open positions (TP/SL/48h)."""
-    idx_map = {s: {int(k[0]): i for i, k in enumerate(ks)} for s, ks in raw_map.items()}
-    btc_c = [float(x[4]) for x in btc_ks]
-    e48 = ema_arr(btc_c, 48)
-    e160 = ema_arr(btc_c, 160)
-    open_pos = []
-    open_before_closed = []
-    expired_48h = []
-    start_bi = max(165, len(btc_ks) - 72)
-
-    for bi in range(start_bi, len(btc_ks)):
-        t = int(btc_ks[bi][0])
-        is_live = (bi == len(btc_ks) - 1)
-        is_closed_bar = (bi == len(btc_ks) - 2)
-
-        still = []
-        for p in open_pos:
-            ks = raw_map.get(p["sym"])
-            idx = idx_map.get(p["sym"], {}).get(t)
-            if ks is None or idx is None:
-                still.append(p)
-                continue
-            hi, lo = float(ks[idx][2]), float(ks[idx][3])
-            held = (t - p["entry_t"]) // 3_600_000
-            hit_sl = (lo <= p["sl"]) if p["side"] == 1 else (hi >= p["sl"])
-            hit_tp = (hi >= p["tp"]) if p["side"] == 1 else (lo <= p["tp"])
-            if not hit_sl and not hit_tp and (not is_live and held >= 48):
-                if is_closed_bar:
-                    raw_c = p["sym"].replace("USDT", "")
-                    expired_48h.append({
-                        "coin": raw_c[4:] if raw_c.startswith("1000") else raw_c,
-                        "side": "LONG" if p["side"] == 1 else "SHORT",
-                        "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
-                    })
-            elif not (hit_sl or hit_tp):
-                still.append(p)
-        open_pos = still
-
-        if is_closed_bar:
-            open_before_closed = list(open_pos)
-        if is_live:
-            break
-
-        px = btc_c[bi]
-        reg = 1 if (px > e48[bi] > e160[bi]) else (-1 if (px < e48[bi] < e160[bi]) else 0)
-        if reg == 0:
-            continue
-
-        cands = []
-        for s, ks in raw_map.items():
-            idx = idx_map[s].get(t)
-            if idx is None:
-                continue
-            ev = eval_bar(ks, idx)
-            if ev and ev["side"] == reg and ev["vr"] >= 1.2:
-                ev["sym"] = s
-                cands.append(ev)
-        if len(cands) < 3:
-            continue
-
-        held_syms = {p["sym"] for p in open_pos}
-        same_dir = sum(1 for p in open_pos if p["side"] == reg)
-        cands.sort(key=lambda x: (x["sl_pct"], -x["score"]))
-        for c in cands:
-            if c["sym"] in held_syms or same_dir >= 5 or len(open_pos) >= 12:
-                continue
-            ep, sp, sd = c["cl"], c["sl_pct"], c["side"]
-            sl = ep * (1.0 - sp) if sd == 1 else ep * (1.0 + sp)
-            tp = ep * (1.0 + sp * 1.2) if sd == 1 else ep * (1.0 - sp * 1.2)
-            open_pos.append({
-                "sym": c["sym"], "side": sd, "entry": ep,
-                "sl": sl, "tp": tp, "entry_t": t,
-            })
-            held_syms.add(c["sym"])
-            same_dir += 1
-
-    return open_before_closed, open_pos, expired_48h
+def breakout_day_key(ms: int) -> int:
+    """Breakout daily loss limit resets at 00:30 UTC (06:00 IST)."""
+    return (ms - 1_800_000) // 86_400_000
 
 
-def eval_bar(ks, idx: int):
+def eval_bar(ks, idx: int, e20_val: float = 0.0, e50_val: float = 0.0):
     if idx < 21 or idx >= len(ks):
         return None
     hi20 = max(float(ks[k][2]) for k in range(idx - 20, idx))
@@ -169,17 +156,123 @@ def eval_bar(ks, idx: int):
     ap = atr14 / max(cl, 1e-9)
     sl_pct = max(0.025, min(0.08, 3.0 * ap))
     side = 1 if (cl > hi20 and dl >= 0.05) else (-1 if (cl < lo20 and dl <= -0.05) else 0)
+    # Blind-verified CHOP_IDIO check (Standby high-conviction coin breakout: vr>=2.0, |dl|>=12%, EMA20/50 aligned)
+    idio_side = 0
+    if e20_val > 0 and e50_val > 0 and vr >= 2.0:
+        if cl > hi20 and dl >= 0.12 and e20_val > e50_val:
+            idio_side = 1
+        elif cl < lo20 and dl <= -0.12 and e20_val < e50_val:
+            idio_side = -1
     score = math.log1p(qv) * abs(dl)
     return {
         "cl": cl, "hi20": hi20, "lo20": lo20, "vr": vr, "dl": dl,
-        "sl_pct": sl_pct, "side": side, "score": score, "ts": int(ks[idx][0]),
+        "sl_pct": sl_pct, "side": side, "idio_side": idio_side,
+        "score": score, "ts": int(ks[idx][0]),
         "dist_hi": (cl / hi20 - 1.0) * 100.0, "dist_lo": (cl / lo20 - 1.0) * 100.0,
     }
 
 
-def format_order(r: dict, live_px: float, risk_usd: float = 15.0) -> dict:
+def track_history(btc_ks, raw_map, ema_map, user_full_ts: int):
+    """Replay last 72h ONLY for:
+    1) 48h expiry close alerts (if user marked Full around a batch, or tracked batch hits 48h)
+    2) 2-loss daily pause (counts today's stop-outs since 00:30 UTC reset).
+    NEVER blocks fresh entries solely from missed overnight trades when user is Flat!
+    """
+    idx_map = {s: {int(k[0]): i for i, k in enumerate(ks)} for s, ks in raw_map.items()}
+    btc_c = [float(x[4]) for x in btc_ks]
+    e48 = ema_arr(btc_c, 48)
+    e160 = ema_arr(btc_c, 160)
+    open_pos = []
+    expired_48h = []
+    today_key = breakout_day_key(int(time.time() * 1000))
+    today_sl_count = 0
+    start_bi = max(165, len(btc_ks) - 72)
+
+    for bi in range(start_bi, len(btc_ks)):
+        t = int(btc_ks[bi][0])
+        is_live = (bi == len(btc_ks) - 1)
+        is_closed_bar = (bi == len(btc_ks) - 2)
+        bar_day = breakout_day_key(t + 3_600_000)
+
+        still = []
+        for p in open_pos:
+            ks = raw_map.get(p["sym"])
+            idx = idx_map.get(p["sym"], {}).get(t)
+            if ks is None or idx is None:
+                still.append(p)
+                continue
+            hi, lo = float(ks[idx][2]), float(ks[idx][3])
+            held = (t - p["entry_t"]) // 3_600_000
+            hit_sl = (lo <= p["sl"]) if p["side"] == 1 else (hi >= p["sl"])
+            hit_tp = (hi >= p["tp"]) if p["side"] == 1 else (lo <= p["tp"])
+            if hit_sl:
+                if bar_day == today_key:
+                    today_sl_count += 1
+            elif hit_tp:
+                pass
+            elif not is_live and held >= 48:
+                if is_closed_bar:
+                    raw_c = p["sym"].replace("USDT", "")
+                    expired_48h.append({
+                        "coin": raw_c[4:] if raw_c.startswith("1000") else raw_c,
+                        "side": "LONG" if p["side"] == 1 else "SHORT",
+                        "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
+                    })
+            else:
+                still.append(p)
+        open_pos = still
+
+        if is_live:
+            break
+
+        px = btc_c[bi]
+        reg = 1 if (px > e48[bi] > e160[bi]) else (-1 if (px < e48[bi] < e160[bi]) else 0)
+        cands = []
+        if reg != 0:
+            for s, ks in raw_map.items():
+                idx = idx_map[s].get(t)
+                if idx is None or idx < 55:
+                    continue
+                ev = eval_bar(ks, idx, ema_map[s][0][idx], ema_map[s][1][idx])
+                if ev and ev["side"] == reg and ev["vr"] >= 1.2:
+                    ev["sym"] = s
+                    cands.append(ev)
+            if len(cands) < 3:
+                cands = []
+        else:
+            for s, ks in raw_map.items():
+                idx = idx_map[s].get(t)
+                if idx is None or idx < 55:
+                    continue
+                ev = eval_bar(ks, idx, ema_map[s][0][idx], ema_map[s][1][idx])
+                if ev and ev["idio_side"] != 0:
+                    ev["sym"] = s
+                    ev["side"] = ev["idio_side"]
+                    cands.append(ev)
+            if len(cands) < 2:
+                cands = []
+
+        if not cands:
+            continue
+        held_syms = {p["sym"] for p in open_pos}
+        cands.sort(key=lambda x: (x["sl_pct"], -x["score"]))
+        for c in cands:
+            if c["sym"] in held_syms or len(open_pos) >= MAX_SLOTS:
+                continue
+            ep, sp, sd = c["cl"], c["sl_pct"], c["side"]
+            sl = ep * (1.0 - sp) if sd == 1 else ep * (1.0 + sp)
+            tp = ep * (1.0 + sp * 1.2) if sd == 1 else ep * (1.0 - sp * 1.2)
+            open_pos.append({
+                "sym": c["sym"], "side": sd, "entry": ep,
+                "sl": sl, "tp": tp, "entry_t": t,
+            })
+            held_syms.add(c["sym"])
+
+    return open_pos, expired_48h, today_sl_count
+
+
+def format_order(r: dict, live_px: float, risk_usd: float = RISK_PER_TRADE_USD, tag: str = "BO") -> dict:
     raw_coin = r["sym"].replace("USDT", "")
-    # Breakout lists 1000-prefixed Binance futures (1000FLOKI, 1000PEPE, 1000SHIB, 1000BONK) at 1x price
     px_div = 1000.0 if raw_coin.startswith("1000") else 1.0
     coin = raw_coin[4:] if raw_coin.startswith("1000") else raw_coin
     ep = r["cl"] / px_div
@@ -195,6 +288,7 @@ def format_order(r: dict, live_px: float, risk_usd: float = 15.0) -> dict:
         "sym": r["sym"],
         "coin": coin,
         "side": "LONG" if is_long else "SHORT",
+        "tag": tag,
         "entry": ep,
         "entry_str": fmt_px(ep),
         "live": lp,
@@ -208,13 +302,14 @@ def format_order(r: dict, live_px: float, risk_usd: float = 15.0) -> dict:
         "tp_pct": round(r["sl_pct"] * 120.0, 2),
         "notional_15": round(notional, 1),
         "qty_15": round(qty, 4) if qty < 10 else (round(qty, 2) if qty < 1000 else round(qty, 0)),
+        "risk_usd": risk_usd,
         "vr": round(r["vr"], 2),
         "dl_pct": round(r["dl"] * 100.0, 1),
         "score": round(r["score"], 2),
     }
 
 
-def scan_once(risk_usd: float = 15.0) -> dict:
+def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     raw_map = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=14) as ex:
         for sym, data in ex.map(fetch_klines, SCANNER_42_COINS):
@@ -226,9 +321,17 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         return {"ok": False, "error": "BTC klines unavailable"}
 
     live_map = {s: float(ks[-1][4]) for s, ks in raw_map.items()}
-    open_before_closed, open_now, expired_48h = track_active_slots(btc_ks, raw_map)
+    ema_map = {}
+    for s, ks in raw_map.items():
+        cl_arr = [float(k[4]) for k in ks]
+        ema_map[s] = (ema_arr(cl_arr, 20), ema_arr(cl_arr, 50))
 
-    def build_view(offset: int, active_pos: list) -> dict:
+    ctrl = read_slot_control()
+    user_full = bool(ctrl.get("full", False))
+    open_tracked, expired_48h, today_sl_count = track_history(btc_ks, raw_map, ema_map, int(ctrl.get("ts", 0)))
+    daily_paused = (today_sl_count >= 2)
+
+    def build_view(offset: int) -> dict:
         btc_sub = btc_ks[:len(btc_ks) + offset + 1]
         btc_closes = [float(x[4]) for x in btc_sub]
         btc_px = btc_closes[-1]
@@ -245,35 +348,46 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         bar_close_ms = bar_open_ms + 3_600_000
         aligned = []
         near = []
+        mode_tag = "BO"
         for sym, ks in raw_map.items():
             idx = len(ks) + offset
-            ev = eval_bar(ks, idx)
+            if idx < 55:
+                continue
+            ev = eval_bar(ks, idx, ema_map[sym][0][idx], ema_map[sym][1][idx])
             if not ev:
                 continue
             ev["sym"] = sym
-            if need_side != 0 and ev["side"] == need_side and ev["vr"] >= 1.2:
-                aligned.append(ev)
-            elif need_side == 1:
-                near.append((abs(ev["dist_hi"]), ev))
-            elif need_side == -1:
-                near.append((abs(ev["dist_lo"]), ev))
+            if need_side != 0:
+                if ev["side"] == need_side and ev["vr"] >= 1.2:
+                    aligned.append(ev)
+                elif need_side == 1:
+                    near.append((abs(ev["dist_hi"]), ev))
+                elif need_side == -1:
+                    near.append((abs(ev["dist_lo"]), ev))
+            else:
+                # CHOP_IDIO Standby high-conviction coin breakouts
+                if ev["idio_side"] != 0:
+                    ev["side"] = ev["idio_side"]
+                    aligned.append(ev)
+                else:
+                    d_min = min(abs(ev["dist_hi"]), abs(ev["dist_lo"]))
+                    near.append((d_min, ev))
 
-        # Top-5 ranker: tightest stop-loss % (calm volatility-compression breakouts), tie-break by score
         aligned.sort(key=lambda x: (x["sl_pct"], -x["score"]))
         near.sort(key=lambda x: x[0])
 
-        held_syms = {p["sym"] for p in active_pos}
-        same_dir_open = sum(1 for p in active_pos if p["side"] == need_side) if need_side != 0 else 0
-        slots_free = max(0, min(5 - same_dir_open, 12 - len(active_pos))) if need_side != 0 else 0
-        eligible = [r for r in aligned if r["sym"] not in held_syms]
-        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd) for r in eligible[:slots_free]]
+        min_need = 3 if need_side != 0 else 2
+        if need_side == 0:
+            mode_tag = "CHOP"
+        sig_ok = (len(aligned) >= min_need)
+        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd, mode_tag) for r in aligned[:MAX_SLOTS]] if sig_ok else []
         watchlist = [
             {
-                "coin": r["sym"].replace("USDT", ""),
+                "coin": (r["sym"].replace("USDT", "")[4:] if r["sym"].startswith("1000") else r["sym"].replace("USDT", "")),
                 "sym": r["sym"],
-                "price_str": fmt_px(r["cl"]),
-                "trigger_str": fmt_px(r["hi20"] if need_side == 1 else r["lo20"]),
-                "dist_pct": round(r["dist_hi"] if need_side == 1 else r["dist_lo"], 2),
+                "price_str": fmt_px(r["cl"] / (1000.0 if r["sym"].startswith("1000") else 1.0)),
+                "trigger_str": fmt_px((r["hi20"] if (need_side == 1 or (need_side == 0 and abs(r["dist_hi"]) <= abs(r["dist_lo"]))) else r["lo20"]) / (1000.0 if r["sym"].startswith("1000") else 1.0)),
+                "dist_pct": round(r["dist_hi"] if need_side == 1 else (r["dist_lo"] if need_side == -1 else min(r["dist_hi"], r["dist_lo"], key=abs)), 2),
                 "vr": round(r["vr"], 2),
                 "dl_pct": round(r["dl"] * 100.0, 1),
             }
@@ -281,6 +395,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
         ]
         return {
             "regime": regime,
+            "mode": mode_tag,
             "btc_px": round(btc_px, 1),
             "ema48": round(e48, 1),
             "ema160": round(e160, 1),
@@ -288,9 +403,7 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             "bar_close_ms": bar_close_ms,
             "bar_close_ist": fmt_ist(bar_close_ms),
             "aligned_cnt": len(aligned),
-            "slots_open": same_dir_open,
-            "slots_free": slots_free,
-            "signal_active": (need_side != 0 and len(aligned) >= 3 and len(orders) > 0),
+            "signal_active": sig_ok,
             "orders": orders,
             "watchlist": watchlist,
         }
@@ -299,25 +412,29 @@ def scan_once(risk_usd: float = 15.0) -> dict:
     now_ms = now_sec * 1000
     sec_into_hr = now_sec % 3600
     secs_to_close = 3600 - sec_into_hr
-    closed = build_view(-2, open_before_closed)
-    developing = build_view(-1, open_now)
+    closed = build_view(-2)
+    developing = build_view(-1)
+
+    # Entries allowed ONLY when user is NOT marked Full AND 2-loss daily pause is NOT triggered!
+    entries_allowed = (not user_full) and (not daily_paused)
+    closed_fire = entries_allowed and closed["signal_active"]
+    dev_fire = entries_allowed and developing["signal_active"]
 
     # Alert event logic for Android APK (entries + 48h expiry close calls; silenced >15m past close)
     alert_event = None
-    if expired_48h and closed["signal_active"] and sec_into_hr <= 900:
+    if expired_48h and closed_fire and sec_into_hr <= 900:
         exp_txt = ", ".join(x["coin"] for x in expired_48h)
-        new_txt = ", ".join(o["coin"] for o in closed["orders"][:5])
-        side_lbl = "SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG"
+        new_txt = ", ".join(o["coin"] for o in closed["orders"][:MAX_SLOTS])
         alert_event = {
             "id": f"close_and_open_{closed['bar_open_ms']}",
             "kind": "close_and_open",
-            "title": f"CLOSE 48H + NEW {side_lbl}",
+            "title": f"CLOSE 48H + NEW TRADES",
             "body": f"Close: {exp_txt} | Open: {new_txt}",
             "bar_open_ms": closed["bar_open_ms"],
             "bar_close_ist": closed["bar_close_ist"],
             "regime": closed["regime"],
             "aligned_cnt": closed["aligned_cnt"],
-            "coins": [x["coin"] for x in expired_48h] + [o["coin"] for o in closed["orders"][:5]],
+            "coins": [x["coin"] for x in expired_48h] + [o["coin"] for o in closed["orders"][:MAX_SLOTS]],
         }
     elif expired_48h and sec_into_hr <= 900:
         exp_txt = ", ".join(x["coin"] for x in expired_48h)
@@ -332,58 +449,51 @@ def scan_once(risk_usd: float = 15.0) -> dict:
             "aligned_cnt": len(expired_48h),
             "coins": [x["coin"] for x in expired_48h],
         }
-    elif closed["signal_active"] and sec_into_hr <= 900:
-        coins_txt = ", ".join(o["coin"] for o in closed["orders"][:5])
-        side_lbl = "SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG"
+    elif closed_fire and sec_into_hr <= 900:
+        coins_txt = ", ".join(o["coin"] for o in closed["orders"][:MAX_SLOTS])
+        side_lbl = "CHOP BREAK" if closed["mode"] == "CHOP" else ("SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG")
         alert_event = {
             "id": f"closed_{closed['bar_open_ms']}",
             "kind": "confirmed_close",
-            "title": f"EXECUTE NOW: {len(closed['orders'])} NEW {side_lbl}",
-            "body": f"{closed['bar_close_ist']} | {coins_txt} (Risk $15 each)",
+            "title": f"EXECUTE NOW: {len(closed['orders'])} {side_lbl}",
+            "body": f"{closed['bar_close_ist']} | {coins_txt} (Risk ${risk_usd:.2f} each)",
             "bar_open_ms": closed["bar_open_ms"],
             "bar_close_ist": closed["bar_close_ist"],
             "regime": closed["regime"],
             "aligned_cnt": closed["aligned_cnt"],
-            "coins": [o["coin"] for o in closed["orders"][:5]],
+            "coins": [o["coin"] for o in closed["orders"][:MAX_SLOTS]],
         }
-    elif developing["signal_active"] and 3515 <= sec_into_hr <= 3599:
-        coins_txt = ", ".join(o["coin"] for o in developing["orders"][:5])
-        side_lbl = "SHORT" if developing["regime"] == "SHORT_ONLY" else "LONG"
+    elif dev_fire and 3515 <= sec_into_hr <= 3599:
+        coins_txt = ", ".join(o["coin"] for o in developing["orders"][:MAX_SLOTS])
+        side_lbl = "CHOP BREAK" if developing["mode"] == "CHOP" else ("SHORT" if developing["regime"] == "SHORT_ONLY" else "LONG")
         alert_event = {
             "id": f"preclose_{developing['bar_open_ms']}",
             "kind": "preclose_1m",
-            "title": f"1-MIN WARNING: {len(developing['orders'])} NEW {side_lbl}",
+            "title": f"1-MIN WARNING: {len(developing['orders'])} {side_lbl}",
             "body": f"Closes at {developing['bar_close_ist']} | {coins_txt}",
             "bar_open_ms": developing["bar_open_ms"],
             "bar_close_ist": developing["bar_close_ist"],
             "regime": developing["regime"],
             "aligned_cnt": developing["aligned_cnt"],
-            "coins": [o["coin"] for o in developing["orders"][:5]],
+            "coins": [o["coin"] for o in developing["orders"][:MAX_SLOTS]],
         }
-
-    active_slots = [
-        {
-            "coin": (p["sym"].replace("USDT", "")[4:] if p["sym"].startswith("1000") else p["sym"].replace("USDT", "")),
-            "side": "LONG" if p["side"] == 1 else "SHORT",
-            "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
-            "hours_left": max(0, 48 - int((now_ms - p["entry_t"]) // 3_600_000)),
-        }
-        for p in open_now
-    ]
 
     return {
         "ok": True,
         "host": "AWS Tokyo EC2 (24/7 Cloud)",
+        "strategy": "BO + CHOP_IDIO (4s + 2-Loss Pause)",
+        "max_slots": MAX_SLOTS,
+        "risk_usd": risk_usd,
         "ts_ms": now_ms,
         "updated_ist": fmt_ist(now_ms),
         "secs_to_close": secs_to_close,
         "coins_scanned": len(raw_map),
-        "active_slots": active_slots,
+        "user_full": user_full,
+        "slots_full": user_full,
+        "daily_paused": daily_paused,
+        "today_sl_count": today_sl_count,
+        "slotControlUrl": get_control_put_url(),
         "expired_48h": expired_48h,
-        "slots_full": (
-            sum(1 for p in open_now if p["side"] == 1) >= 5
-            or sum(1 for p in open_now if p["side"] == -1) >= 5
-        ),
         "closed": closed,
         "developing": developing,
         "alert_event": alert_event,
@@ -409,12 +519,12 @@ def publish_s3(payload: dict):
 
 
 def main():
-    print("=== 24/7 Cloud Dual-EMA 42-Coin Breakout Scanner STARTED ===", flush=True)
+    print("=== 24/7 Cloud BO + CHOP_IDIO (4-Slot + 2-Loss Pause) Scanner STARTED ===", flush=True)
     last_log = 0
     while True:
         t0 = time.time()
         try:
-            res = scan_once(15.0)
+            res = scan_once(RISK_PER_TRADE_USD)
             if res.get("ok"):
                 publish_s3(res)
                 if t0 - last_log >= 60 or res.get("alert_event"):
@@ -422,6 +532,7 @@ def main():
                     dv = res["developing"]
                     print(
                         f"[{res['updated_ist']}] BTC={dv['btc_px']} reg={dv['regime']} "
+                        f"full={res['user_full']} sl_day={res['today_sl_count']} "
                         f"closed={cl['aligned_cnt']} dev={dv['aligned_cnt']} alert={bool(res.get('alert_event'))}",
                         flush=True,
                     )
@@ -429,7 +540,6 @@ def main():
         except Exception as e:
             print(f"[ERR] {e}", flush=True)
 
-        # Sleep precisely so we NEVER miss :28:45 or :30:06 IST
         now_s = time.time()
         sec_in_hr = now_s % 3600
         if 3510 <= sec_in_hr or sec_in_hr <= 35:
