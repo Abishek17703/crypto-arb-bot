@@ -87,11 +87,22 @@ jobs:
               "free -h"
             ]}')
           elif [ "${{ inputs.action }}" = "install_mt5" ]; then
-            SSM_JSON=$(jq -nc --arg sha "$GITHUB_SHA" --arg tok "${{ secrets.GITHUB_TOKEN }}" --arg act "${{ github.actor }}" '{commands:[
-              ("echo " + ($tok|@sh) + " | sudo docker login ghcr.io -u " + ($act|@sh) + " --password-stdin || true"),
-              ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
-              "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/exness-mt5:latest"
-            ]}')
+            SSM_JSON=$(jq -nc \
+              --arg sha "$GITHUB_SHA" \
+              --arg tok "${{ secrets.GITHUB_TOKEN }}" \
+              --arg act "${{ github.actor }}" \
+              --arg login "${{ secrets.EXNESS_MT5_LOGIN }}" \
+              --arg pass "${{ secrets.EXNESS_MT5_PASSWORD }}" \
+              --arg srv "${{ secrets.EXNESS_MT5_SERVER }}" \
+              '{commands:[
+                "set -e",
+                "sudo mkdir -p /opt/exness-mt5",
+                ("printf \"MT5_LOGIN=%s\\nMT5_PASSWORD=%s\\nMT5_SERVER=%s\\nMT5_EA_NAME=Exness_USC_MultiEngine\\nMT5_EA_SYMBOL=XAUUSDc\\nMT5_EA_PERIOD=M1\\n\" " + ($login|@sh) + " " + ($pass|@sh) + " " + ($srv|@sh) + " | sudo tee /opt/exness-mt5/.env >/dev/null"),
+                "sudo chmod 600 /opt/exness-mt5/.env",
+                ("echo " + ($tok|@sh) + " | sudo docker login ghcr.io -u " + ($act|@sh) + " --password-stdin || true"),
+                ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
+                "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/exness-mt5:latest"
+              ]}')
           elif [ "${{ inputs.action }}" = "configure_mt5" ]; then
             SSM_JSON=$(jq -nc \
               --arg sha "$GITHUB_SHA" \
