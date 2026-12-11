@@ -65,6 +65,11 @@ if [ ! -f "${TERM_EXE}" ]; then
   ls -lh "${TERM_EXE}"
 fi
 
+if [ "${1:-run}" = "install_only" ]; then
+  echo "[MT5] Pre-install complete: ${TERM_EXE}"
+  exit 0
+fi
+
 # Ensure lean low-RAM config (zero news, max 5000 bars, Algo Trading enabled)
 mkdir -p "${MT5_DIR}/config"
 cat >"${MT5_DIR}/config/common.ini" <<'EOF'

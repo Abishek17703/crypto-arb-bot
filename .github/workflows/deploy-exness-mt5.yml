@@ -18,7 +18,21 @@ on:
 jobs:
   run-tokyo:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
+      - uses: actions/checkout@v4
+        if: ${{ inputs.action == 'install_mt5' }}
+
+      - name: Build & Push Prebuilt 64-bit Exness MT5 Image to GHCR
+        if: ${{ inputs.action == 'install_mt5' }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMAGE="ghcr.io/abishek17703/exness-mt5:latest"
+          docker build -t "$IMAGE" exness_mt5/
+          docker push "$IMAGE"
+
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -73,9 +87,10 @@ jobs:
               "free -h"
             ]}')
           elif [ "${{ inputs.action }}" = "install_mt5" ]; then
-            SSM_JSON=$(jq -nc --arg sha "$GITHUB_SHA" '{commands:[
+            SSM_JSON=$(jq -nc --arg sha "$GITHUB_SHA" --arg tok "${{ secrets.GITHUB_TOKEN }}" --arg act "${{ github.actor }}" '{commands:[
+              ("echo " + ($tok|@sh) + " | sudo docker login ghcr.io -u " + ($act|@sh) + " --password-stdin || true"),
               ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
-              ("sudo bash /tmp/install_mt5_ec2.sh " + $sha)
+              "sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/exness-mt5:latest"
             ]}')
           elif [ "${{ inputs.action }}" = "configure_mt5" ]; then
             SSM_JSON=$(jq -nc \
