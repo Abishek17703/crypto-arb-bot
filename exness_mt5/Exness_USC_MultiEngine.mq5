@@ -28,6 +28,7 @@ input double InpA3RatchetFloorR   = 0.3;    // Sleeve A3 daily profit ratchet fl
 input double InpR2DayCapR         = -3.0;   // Sleeve R2 UTC daily loss cap (R)
 input double InpR2DayLockR        = 0.25;   // Sleeve R2 UTC daily green lock (R)
 input double InpEmergencyDayDDPct = 3.0;    // Account-wide UTC daily equity circuit breaker (%)
+input bool   InpFlattenLegacyLosers = true; // Close losing legacy (pre-v3 |T=) orders when market open
 input int    InpMagicBase         = 880000; // Base magic number
 input string InpSymbolsCSV        = "XAUUSDc,BTCUSDc";
 
@@ -997,10 +998,36 @@ void OnDeinit(const int reason)
    EventKillTimer();
 }
 
+//--- Surgical Legacy Loser Flattener: closes losing pre-v3 (|T=) orders when market open, keeps winners (XAU/XAG/green)
+void CleanupLegacyLosers()
+{
+   if(!InpFlattenLegacyLosers) return;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      string cmt = PositionGetString(POSITION_COMMENT);
+      if(StringFind(cmt, "|T=") < 0) continue; // Only pre-v3 legacy trades have |T=
+      string sym = PositionGetString(POSITION_SYMBOL);
+      if(sym == "XAUUSDc" || sym == "XAGUSDc") continue; // Keep winning Gold & Silver trades
+      double pnl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      if(pnl > 0.0) continue; // Keep any winning trade
+      if(!IsMarketLiveNow(sym)) continue; // Wait until market opens (e.g. FX Sunday 22:00 UTC)
+      long m = PositionGetInteger(POSITION_MAGIC);
+      trade.SetExpertMagicNumber(m);
+      if(trade.PositionClose(tk))
+      {
+         PrintFormat("[USC-v3.0-P3] FLATTEN_LEGACY %s tk=%I64u pnl=%.2f cmt=%s", sym, tk, pnl, cmt);
+         RefreshDailyLedger(true);
+      }
+   }
+}
+
 void OnTimer()
 {
    if(!TerminalInfoInteger(TERMINAL_CONNECTED) || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))
       return;
+   CleanupLegacyLosers();
    ManageOpenCampaigns();
    for(int i = 0; i < g_symCount; i++)
    {
