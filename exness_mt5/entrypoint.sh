@@ -46,7 +46,7 @@ Profile=0
 AllowDllImport=0
 EOF
 
-START_ARGS=("/portable")
+START_ARGS=("/portable" "/skipupdate")
 if [ -n "${MT5_LOGIN:-}" ] && [ -n "${MT5_PASSWORD:-}" ] && [ -n "${MT5_SERVER:-}" ]; then
   cat >"${MT5_DIR}/startup.ini" <<EOF
 [Common]

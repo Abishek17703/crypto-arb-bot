@@ -37,7 +37,7 @@
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { padding: 9px 12px; text-align: right; border-bottom: 1px solid #181e27; white-space: nowrap; }
   th { font-size: 11px; font-weight: 500; color: var(--mut); text-transform: uppercase; letter-spacing: .03em; }
-  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3) { text-align: left; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
   tr:last-child td { border-bottom: none; }
   .tag { font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; display: inline-block; }
   .buy { background: rgba(38,166,154,.16); color: var(--g); }
@@ -92,9 +92,9 @@
     <div class="wrap">
       <table>
         <thead>
-          <tr><th>Time</th><th>Symbol</th><th>Side</th><th>Lot</th><th>Entry</th><th>Live</th><th>Stop Loss</th><th>Engine</th><th>Live PnL</th></tr>
+          <tr><th>Symbol</th><th>Side</th><th>Lot</th><th>Entry</th><th>Live</th><th>SL / TP</th><th>Engine</th><th>Live PnL</th></tr>
         </thead>
-        <tbody id="openBody"><tr><td colspan="9" class="empty">No open positions — scanning 7 pairs…</td></tr></tbody>
+        <tbody id="openBody"><tr><td colspan="8" class="empty">No open positions — scanning 7 pairs…</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -153,7 +153,7 @@ async function tick() {
     const age = Math.max(0, Math.round(Date.now() / 1000 - (d.ts || 0)));
     $("dot").className = "dot " + (age < 25 ? "live" : "stale");
     $("sync").textContent = age < 25 ? `synced ${age}s ago` : `stale ${age}s ago`;
-    $("acct").textContent = `${d.server || ""} · #${d.login || ""}`;
+    $("acct").textContent = `${d.server || ""} · #${d.login || ""}` + (d.ver ? ` · ${d.ver}` : "");
 
     const bal = +d.balance || 0;
     const eq  = +d.equity || 0;
@@ -182,16 +182,15 @@ async function tick() {
     $("campInfo").textContent = `${d.campaigns || 0} / 12 campaigns`;
     $("openBody").innerHTML = pos.length ? pos.map(p => `
       <tr>
-        <td class="eng">${fmtTime(p.ot)}</td>
         <td><b>${p.sym}</b></td>
         <td><span class="tag ${p.side === "BUY" ? "buy" : "sell"}">${p.side}</span></td>
         <td>${(+p.lot).toFixed(2)}</td>
         <td>${fmtPx(p.sym, +p.open)}</td>
         <td>${fmtPx(p.sym, +p.cur)}</td>
-        <td>${fmtPx(p.sym, +p.sl)}</td>
+        <td>${fmtPx(p.sym, +p.sl)}${+p.tp ? " / " + fmtPx(p.sym, +p.tp) : ""}</td>
         <td class="eng">${fmtEng(p.cmt)}</td>
         <td class="${cls(+p.pnl)}"><b>${fmtSignedUsd(+p.pnl)}</b> <span class="eng">(${(+p.pnl).toFixed(1)}c)</span></td>
-      </tr>`).join("") : `<tr><td colspan="9" class="empty">No open orders — scanning 7 pairs…</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="8" class="empty">No open orders — scanning 7 pairs…</td></tr>`;
 
     const cl = Array.isArray(d.closed) ? d.closed : [];
     $("closedBody").innerHTML = cl.length ? cl.map(c => `

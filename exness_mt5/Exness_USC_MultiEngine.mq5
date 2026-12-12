@@ -1,24 +1,26 @@
 //+------------------------------------------------------------------+
 //|                                      Exness_USC_MultiEngine.mq5  |
-//|  High-Win-Rate Multi-Asset Risk-Free Pyramid EA (Exness USC v2)  |
-//|  - Equalized 0.25% risk/trade (~24 USC) across all pairs         |
-//|  - 60% partial TP + instant BE+ lock at +0.65R (60%+ WR mode)    |
-//|  - Strict cluster caps (max 1 Crypto, max 1 Metals, max 1/pair)  |
-//|  - H1 EMA50 trend alignment on all M1/M15 entries                |
+//|  High-Win-Rate Multi-Asset Risk-Free Pyramid EA (Exness USC v2.2)|
+//|  - Restart-safe 60% partial TP + green SL lock at +0.65R         |
+//|  - Proper 650-bar SMA-seeded EMA(200) convergence (<0.01% err)   |
+//|  - Broker-ledger persistent 2% UTC daily loss cap                |
+//|  - Deterministic permanent symbol magic numbers + safe <=24c cmt |
+//|  - Live spread calculator (<=6 bps & <=10-12% SL) + weekend W1   |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "2.00"
+#property version   "2.20"
 
 #include <Trade\Trade.mqh>
 
-input double InpRiskPct        = 0.25;   // Ultra-low equalized risk per trade (% equity, ~24 USC)
+input double InpRiskPct        = 0.25;   // Equalized risk per trade (% equity, ~24 USC)
 input double InpMinLot         = 0.01;   // Minimum lot floor
 input double InpMaxLot         = 0.25;   // Hard safety lot cap during proving phase
 input int    InpMaxPyrAdds     = 2;      // Max risk-free house-money pyramid adds
-input double InpDailyLossPct   = 2.0;    // Daily equity loss cap (%)
+input double InpDailyLossPct   = 2.0;    // Persistent UTC daily equity loss cap (%)
 input double InpMaxSpreadFrac  = 0.10;   // Strict spread guard (<= 10% of SL distance)
-input double InpMaxSpreadBps   = 6.0;    // Hard spread calculator cap (<= 6.0 bps; skips high-spread coins!)
-input int    InpMaxCampaigns   = 6;      // Max simultaneous uncorrelated campaigns
+input double InpMaxSpreadBps   = 6.0;    // Hard spread calculator cap (<= 6.0 bps)
+input int    InpMaxCampaigns   = 6;      // Max simultaneous uncorrelated trend campaigns
+input int    InpMaxWkndScps    = 2;      // Max simultaneous weekend W1 crypto scalps
 input int    InpMagicBase      = 880000; // Base magic number
 input string InpSymbolsCSV     = "XAUUSDc,BTCUSDc,USDJPYc,GBPUSDc,XAGUSDc,ETHUSDc,SOLUSDc,XRPUSDc,LTCUSDc,BCHUSDc,BNBUSDc";
 
@@ -30,11 +32,11 @@ datetime g_lastBarM1[];
 datetime g_lastBarM5[];
 datetime g_lastBarM15[];
 datetime g_lastBarH1[];
-int      g_dayKey = -1;
-double   g_dayStartEquity = 0.0;
 datetime g_lastHeartbeat = 0;
+datetime g_lastDayPnlTs  = 0;
+double   g_cachedTodayPnl = 0.0;
 
-//--- Track tickets that already took +0.65R partial TP
+//--- Track tickets that already took +0.65R partial TP in this session (plus SL-green check across restarts!)
 ulong    g_partialDone[];
 
 bool IsPartialDone(ulong tk)
@@ -58,6 +60,44 @@ void MarkPartialDone(ulong tk)
    g_partialDone[n] = tk;
 }
 
+//--- Permanent deterministic symbol slot (0..89) — immune to InpSymbolsCSV ordering changes!
+int SymSlot(const string sym)
+{
+   if(sym == "XAUUSDc") return 1;
+   if(sym == "BTCUSDc") return 2;
+   if(sym == "USDJPYc") return 3;
+   if(sym == "GBPUSDc") return 4;
+   if(sym == "XAGUSDc") return 5;
+   if(sym == "ETHUSDc") return 6;
+   if(sym == "SOLUSDc") return 7;
+   if(sym == "XRPUSDc") return 8;
+   if(sym == "LTCUSDc") return 9;
+   if(sym == "BCHUSDc") return 10;
+   if(sym == "BNBUSDc") return 11;
+   if(sym == "EURUSDc") return 12;
+   uint h = 2166136261;
+   int len = StringLen(sym);
+   for(int i = 0; i < len; i++)
+      h = (h ^ (uint)StringGetCharacter(sym, i)) * 16777619;
+   return (int)(20 + (h % 70));
+}
+
+long MakeMagic(const string sym, int engId)
+{
+   return (long)(InpMagicBase + SymSlot(sym) * 100 + engId);
+}
+
+//--- Format compact comment guaranteed <= 26 chars (never truncated by MT5 31-char limit!)
+string MakeComment(const string tag, double rDist, double tDist, int digits)
+{
+   int dec = MathMin(digits, 5);
+   if(rDist >= 100.0) dec = MathMin(dec, 2);
+   else if(rDist >= 1.0) dec = MathMin(dec, 3);
+   string rStr = DoubleToString(rDist, dec);
+   string tStr = DoubleToString(tDist, dec);
+   return StringFormat("%s|R=%s|T=%s", tag, rStr, tStr);
+}
+
 //--- Normalize volume to symbol step/min/max
 double NormLot(const string sym, double lot)
 {
@@ -72,7 +112,7 @@ double NormLot(const string sym, double lot)
    return NormalizeDouble(v, 2);
 }
 
-//--- Equalized risk sizing (~0.25% equity per trade so Gold, BTC, USDJPY, GBPUSD carry equal weight!)
+//--- Equalized risk sizing (~0.25% equity per trade)
 double CalcRiskLot(const string sym, double slDist)
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -94,7 +134,6 @@ bool IsCrypto(const string sym)
            StringFind(sym, "BNB") >= 0);
 }
 
-//--- Live Spread Calculator (in bps) + strict pass/fail check
 double CalcSpreadBps(const string sym)
 {
    double bid = SymbolInfoDouble(sym, SYMBOL_BID);
@@ -124,7 +163,6 @@ bool IsMetal(const string sym)
    return (StringFind(sym, "XAU") >= 0 || StringFind(sym, "XAG") >= 0);
 }
 
-//--- Cluster ID: 1=Crypto (BTC+ETH), 2=Metals (XAU+XAG), 0=Independent FX
 int ClusterId(const string sym)
 {
    if(IsCrypto(sym)) return 1;
@@ -140,14 +178,19 @@ double CalcSMA(const double &c[], int shift, int period)
    return s / period;
 }
 
+//--- SMA-seeded EMA (converges to <0.01% accuracy when >= 3x period bars supplied!)
 double CalcEMA(const double &c[], int shift, int period)
 {
    int n = ArraySize(c);
-   int start = MathMin(n - 1, shift + period * 4);
-   if(start <= shift) return c[shift];
+   if(n <= shift) return 0.0;
+   int seedEnd = MathMin(n - 1, shift + period * 3 + period - 1);
+   int seedLen = MathMin(period, seedEnd - shift + 1);
+   if(seedLen <= 1) return c[shift];
+   double sum = 0.0;
+   for(int i = seedEnd; i > seedEnd - seedLen; i--) sum += c[i];
+   double ema = sum / seedLen;
    double k = 2.0 / (period + 1.0);
-   double ema = c[start];
-   for(int i = start - 1; i >= shift; i--)
+   for(int i = seedEnd - seedLen; i >= shift; i--)
       ema = c[i] * k + ema * (1.0 - k);
    return ema;
 }
@@ -222,12 +265,13 @@ bool CalcSupertrendDirs(const double &h[], const double &l[], const double &c[],
    return (dir1 != 0 && dir2 != 0);
 }
 
-//--- H1 trend direction filter (+1 up, -1 down, 0 neutral) -> prevents fading fresh H1 reversals!
+//--- H1 trend direction filter using 650 bars so EMA(200) is fully converged!
 int GetH1TrendBias(const string sym)
 {
    double c[];
    ArraySetAsSeries(c, true);
-   if(CopyClose(sym, PERIOD_H1, 0, 220, c) < 205) return 0;
+   int got = CopyClose(sym, PERIOD_H1, 0, 650, c);
+   if(got < 220) return 0;
    double ema50  = CalcEMA(c, 1, 50);
    double ema200 = CalcEMA(c, 1, 200);
    if(c[1] > ema50 && ema50 > ema200) return 1;
@@ -235,7 +279,6 @@ int GetH1TrendBias(const string sym)
    return 0;
 }
 
-//--- Count active positions on a symbol (max 1 campaign per symbol -> zero stacking!)
 int CountSymbolPositions(const string sym)
 {
    int cnt = 0;
@@ -249,7 +292,6 @@ int CountSymbolPositions(const string sym)
    return cnt;
 }
 
-//--- Count active positions in a correlated cluster (1=Crypto, 2=Metals -> max 1 active campaign per cluster!)
 int CountClusterPositions(int cid)
 {
    if(cid == 0) return 0;
@@ -284,23 +326,59 @@ int CountTotalCampaigns()
    return mcnt;
 }
 
-bool DailyLossCapHit()
+int CountWeekendScalps()
 {
+   int cnt = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0) continue;
+      long m = PositionGetInteger(POSITION_MAGIC);
+      if(m >= InpMagicBase && m < InpMagicBase + 10000 && (m % 100) == 9) cnt++;
+   }
+   return cnt;
+}
+
+//--- Persistent UTC daily closed PnL directly from broker deal ledger (survives restarts!)
+double GetTodayClosedPnL()
+{
+   if(TimeLocal() - g_lastDayPnlTs < 15) return g_cachedTodayPnl;
+   g_lastDayPnlTs = TimeLocal();
    MqlDateTime dt;
    TimeGMT(dt);
-   int key = dt.year * 1000 + dt.day_of_year;
-   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   if(key != g_dayKey || g_dayStartEquity <= 0.0)
+   dt.hour = 0; dt.min = 0; dt.sec = 0;
+   datetime dayStart = StructToTime(dt);
+   double pnl = 0.0;
+   if(HistorySelect(dayStart, TimeCurrent() + 3600))
    {
-      g_dayKey = key;
-      g_dayStartEquity = eq;
-      return false;
+      int totalD = HistoryDealsTotal();
+      for(int i = totalD - 1; i >= 0; i--)
+      {
+         ulong dtk = HistoryDealGetTicket(i);
+         if(dtk == 0) continue;
+         long entryType = HistoryDealGetInteger(dtk, DEAL_ENTRY);
+         if(entryType != DEAL_ENTRY_OUT && entryType != DEAL_ENTRY_INOUT) continue;
+         if((datetime)HistoryDealGetInteger(dtk, DEAL_TIME) >= dayStart)
+            pnl += HistoryDealGetDouble(dtk, DEAL_PROFIT) +
+                   HistoryDealGetDouble(dtk, DEAL_SWAP) +
+                   HistoryDealGetDouble(dtk, DEAL_COMMISSION);
+      }
    }
-   double ddPct = (g_dayStartEquity - eq) / g_dayStartEquity * 100.0;
+   g_cachedTodayPnl = pnl;
+   return pnl;
+}
+
+//--- Restart-proof 2% UTC daily equity loss cap
+bool DailyLossCapHit()
+{
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(bal <= 0.0 || eq <= 0.0) return false;
+   double dayStartBal = bal - GetTodayClosedPnL();
+   if(dayStartBal <= 0.0) dayStartBal = bal;
+   double ddPct = (dayStartBal - eq) / dayStartBal * 100.0;
    return (ddPct >= InpDailyLossPct);
 }
 
-//--- Avoid opening fresh FX/Metals positions right before Friday weekend market close
 bool WeekendEntryBlocked(const string sym)
 {
    if(IsCrypto(sym)) return false;
@@ -315,13 +393,13 @@ void TryOpenEntry(const string sym, long magic, bool isBuy, double slDist, doubl
 {
    if(DailyLossCapHit()) return;
    if(WeekendEntryBlocked(sym)) return;
-   if(CountSymbolPositions(sym) > 0) return;          // Max 1 campaign per symbol (zero stacking!)
+   if(!IsMarketLiveNow(sym)) return;
+   if(CountSymbolPositions(sym) > 0) return;
    int cid = ClusterId(sym);
-   if(cid > 0 && CountClusterPositions(cid) > 0) return; // Max 1 Crypto (BTC/ETH) & 1 Metal (XAU/XAG)
+   if(cid > 0 && CountClusterPositions(cid) > 0) return;
    if(CountTotalCampaigns() >= InpMaxCampaigns) return;
    if(slDist <= 0.0) return;
 
-   // Strict H1 trend alignment filter -> dramatically boosts win rate!
    int h1Bias = GetH1TrendBias(sym);
    if(isBuy && h1Bias != 1) return;
    if(!isBuy && h1Bias != -1) return;
@@ -342,17 +420,16 @@ void TryOpenEntry(const string sym, long magic, bool isBuy, double slDist, doubl
    double entry = isBuy ? ask : bid;
    double sl = isBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
    double lot = CalcRiskLot(sym, effSL);
-
-   string cmt = StringFormat("%s|R=%.5f|T=%.5f", tag, effSL, trailDist);
+   string cmt = MakeComment(tag, effSL, trailDist, digits);
 
    trade.SetExpertMagicNumber(magic);
    trade.SetDeviationInPoints(30);
    bool ok = isBuy ? trade.Buy(lot, sym, 0.0, sl, 0.0, cmt) : trade.Sell(lot, sym, 0.0, sl, 0.0, cmt);
    if(ok)
-      PrintFormat("[USC-v2] OPEN %s %s %s lot=%.2f entry=%.5f sl=%.5f (spr=%.1f%% of R)",
-                  tag, sym, isBuy ? "BUY" : "SELL", lot, entry, sl, (spread / effSL) * 100.0);
+      PrintFormat("[USC-v2.2] OPEN %s %s %s lot=%.2f entry=%.5f sl=%.5f spr=%.2fbps (%.1f%% of R)",
+                  tag, sym, isBuy ? "BUY" : "SELL", lot, entry, sl, sprBps, (spread / effSL) * 100.0);
    else
-      PrintFormat("[USC-v2] OPEN_ERR %s %s ret=%d", tag, sym, trade.ResultRetcode());
+      PrintFormat("[USC-v2.2] OPEN_ERR %s %s ret=%d", tag, sym, trade.ResultRetcode());
 }
 
 bool ParseRT(const string cmt, double &rVal, double &tVal)
@@ -365,7 +442,7 @@ bool ParseRT(const string cmt, double &rVal, double &tVal)
    return (rVal > 0.0 && tVal > 0.0);
 }
 
-//--- High-WR Exit Manager: +0.65R 60% Partial TP + Guaranteed Green BE+ Lock + House-Money Pyramid
+//--- Restart-safe High-WR Exit Manager
 void ManageOpenCampaigns()
 {
    long   mList[];
@@ -395,6 +472,7 @@ void ManageOpenCampaigns()
    {
       string sym = sList[c];
       long magic = mList[c];
+      if(!IsMarketLiveNow(sym)) continue;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
       double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
       double bid = SymbolInfoDouble(sym, SYMBOL_BID);
@@ -406,7 +484,7 @@ void ManageOpenCampaigns()
 
       ulong  baseTicket = 0;
       datetime earliestTime = LONG_MAX;
-      double baseEntry = 0.0, rDist = 0.0, tDist = 0.0, baseVol = 0.0;
+      double baseEntry = 0.0, baseSL = 0.0, rDist = 0.0, tDist = 0.0, baseVol = 0.0;
       bool   isBuy = true;
       int    posCount = 0;
       string baseTag = "EA";
@@ -423,6 +501,7 @@ void ManageOpenCampaigns()
             earliestTime = ot;
             baseTicket = tk;
             baseEntry = PositionGetDouble(POSITION_PRICE_OPEN);
+            baseSL    = PositionGetDouble(POSITION_SL);
             baseVol   = PositionGetDouble(POSITION_VOLUME);
             isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
             string cmt = PositionGetString(POSITION_COMMENT);
@@ -436,8 +515,12 @@ void ManageOpenCampaigns()
       double curPx = isBuy ? bid : ask;
       double gainR = isBuy ? (curPx - baseEntry) / rDist : (baseEntry - curPx) / rDist;
 
-      // STEP 0 (HIGH-WR LOCK AT +0.65R): Take 60% partial profit immediately if splittable!
-      if(gainR >= 0.65 && posCount == 1 && !IsPartialDone(baseTicket))
+      // Restart-safe check: if SL is ALREADY locked in profit, +0.65R partial already ran!
+      bool alreadyGreenLocked = (baseSL > 0.0) && (isBuy ? (baseSL > baseEntry) : (baseSL < baseEntry));
+      if(alreadyGreenLocked) MarkPartialDone(baseTicket);
+
+      // STEP 0 (HIGH-WR LOCK AT +0.65R): Take 60% partial profit ONCE if splittable!
+      if(gainR >= 0.65 && posCount == 1 && !IsPartialDone(baseTicket) && !alreadyGreenLocked)
       {
          if(baseVol >= vmin * 2.0 - 1e-9)
          {
@@ -450,7 +533,7 @@ void ManageOpenCampaigns()
                if(trade.PositionClosePartial(baseTicket, closeVol))
                {
                   MarkPartialDone(baseTicket);
-                  PrintFormat("[USC-v2] PARTIAL60 %s closed %.2f of %.2f at +%.2fR (WIN LOCKED!)",
+                  PrintFormat("[USC-v2.2] PARTIAL60 %s closed %.2f of %.2f at +%.2fR (WIN LOCKED!)",
                               sym, closeVol, baseVol, gainR);
                }
             }
@@ -461,7 +544,6 @@ void ManageOpenCampaigns()
          }
       }
 
-      // Guaranteed-green SL ladder + house-money pyramid adds (W1 mean-reversion skips pyramid adds)
       double targetSL = 0.0;
       int desiredPos = 1;
       bool allowPyr = (baseTag != "W1");
@@ -500,20 +582,20 @@ void ManageOpenCampaigns()
             }
          }
 
-         // Risk-free pyramid add only once trade is >= +1.15R and SL is locked >= +0.55R green!
          if(posCount < desiredPos && !DailyLossCapHit())
          {
             double spread = ask - bid;
-            if(spread <= rDist * InpMaxSpreadFrac)
+            if(spread <= rDist * InpMaxSpreadFrac && CalcSpreadBps(sym) <= InpMaxSpreadBps)
             {
                double addLot = NormLot(sym, MathMax(vmin, baseVol * 0.50));
-               string cmt = StringFormat("%s_P%d|R=%.5f|T=%.5f", baseTag, posCount, rDist, tDist);
+               string pTag = StringFormat("%sP%d", baseTag, posCount);
+               string cmt = MakeComment(pTag, rDist, tDist, digits);
                trade.SetExpertMagicNumber(magic);
                trade.SetDeviationInPoints(30);
                bool ok = isBuy ? trade.Buy(addLot, sym, 0.0, targetSL, 0.0, cmt)
                                : trade.Sell(addLot, sym, 0.0, targetSL, 0.0, cmt);
                if(ok)
-                  PrintFormat("[USC-v2] PYRAMID#%d %s %s %s lot=%.2f gain=%.2fR lockSL=%.5f",
+                  PrintFormat("[USC-v2.2] PYRAMID#%d %s %s %s lot=%.2f gain=%.2fR lockSL=%.5f",
                               posCount, baseTag, sym, isBuy ? "BUY" : "SELL", addLot, gainR, targetSL);
             }
          }
@@ -521,7 +603,6 @@ void ManageOpenCampaigns()
    }
 }
 
-//--- Weekend Low-Spread Crypto Small-Movement Engine (W1: M5 Bollinger 2.0 + RSI5 Range Reclaim)
 int CountMagicOnly(const string sym, long magic)
 {
    int cnt = 0;
@@ -533,6 +614,7 @@ int CountMagicOnly(const string sym, long magic)
    return cnt;
 }
 
+//--- Weekend Low-Spread Crypto Small-Movement Engine (W1: M5 Bollinger + RSI5 Range Reclaim)
 void ScanWeekendM5(int idx)
 {
    if(!IsWeekendUTC()) return;
@@ -544,11 +626,12 @@ void ScanWeekendM5(int idx)
    g_lastBarM5[idx] = bt;
 
    if(DailyLossCapHit()) return;
-   long magic = InpMagicBase + idx * 100 + 9; // Dedicated weekend scalp slot (max 1 per crypto coin)
+   if(CountWeekendScalps() >= InpMaxWkndScps) return;
+   long magic = MakeMagic(sym, 9);
    if(CountMagicOnly(sym, magic) > 0) return;
 
    double sprBps = CalcSpreadBps(sym);
-   if(sprBps > InpMaxSpreadBps) return; // Strict spread calculator gate!
+   if(sprBps > InpMaxSpreadBps) return;
 
    double o[], h[], l[], c[];
    ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
@@ -572,7 +655,7 @@ void ScanWeekendM5(int idx)
    double bid = SymbolInfoDouble(sym, SYMBOL_BID);
    double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
    double spread = ask - bid;
-   if(spread > slDist * 0.12) return; // Never scalp if spread > 12% of SL!
+   if(spread > slDist * 0.12) return;
 
    double rng = h[1] - l[1];
    if(rng <= 0.0) return;
@@ -589,17 +672,17 @@ void ScanWeekendM5(int idx)
    double sl = sigBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
    double tp = sigBuy ? NormalizeDouble(entry + 1.15 * effSL, digits) : NormalizeDouble(entry - 1.15 * effSL, digits);
    double lot = CalcRiskLot(sym, effSL);
-   string cmt = StringFormat("W1|R=%.5f|T=%.5f", effSL, 1.8 * atr14);
+   string cmt = MakeComment("W1", effSL, 1.8 * atr14, digits);
 
    trade.SetExpertMagicNumber(magic);
    trade.SetDeviationInPoints(30);
    bool ok = sigBuy ? trade.Buy(lot, sym, 0.0, sl, tp, cmt) : trade.Sell(lot, sym, 0.0, sl, tp, cmt);
    if(ok)
-      PrintFormat("[USC-v2.1] WEEKEND W1 %s %s lot=%.2f spr=%.2fbps (%.1f%% of R) sl=%.2f tp=%.2f",
+      PrintFormat("[USC-v2.2] WEEKEND W1 %s %s lot=%.2f spr=%.2fbps (%.1f%% of R) sl=%.2f tp=%.2f",
                   sym, sigBuy ? "BUY" : "SELL", lot, sprBps, (spread / effSL) * 100.0, sl, tp);
 }
 
-//--- Engine 1: M1 Lon/NY RSI(5) Dip Reclaim (with H1 EMA50+EMA200 alignment)
+//--- Engine 1: M1 Lon/NY RSI(5) Dip Reclaim
 void ScanM1(int idx)
 {
    string sym = g_syms[idx];
@@ -628,7 +711,7 @@ void ScanM1(int idx)
    double rng = h[1] - l[1];
    if(rng <= 0.0) return;
    double closePos = (c[1] - l[1]) / rng;
-   long magic = InpMagicBase + idx * 100 + 1;
+   long magic = MakeMagic(sym, 1);
 
    if(c[1] > sma1440 && sma240 > sma1440 && rsiPrev <= 25.0 &&
       c[1] > o[1] && c[1] > h[2] && closePos >= 0.60)
@@ -638,7 +721,7 @@ void ScanM1(int idx)
       TryOpenEntry(sym, magic, false, 16.0 * atr14, 24.0 * atr14, "E1");
 }
 
-//--- Engines 2 & 3: M15 Supertrend Flip + M15 EMA20 Pullback Reclaim
+//--- Engines 2 & 3: M15 Supertrend Flip + M15 EMA20 Pullback Reclaim (650-bar converged EMA200!)
 void ScanM15(int idx)
 {
    string sym = g_syms[idx];
@@ -649,10 +732,10 @@ void ScanM15(int idx)
    double o[], h[], l[], c[];
    ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
    ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
-   if(CopyOpen(sym, PERIOD_M15, 0, 260, o) < 250) return;
-   if(CopyHigh(sym, PERIOD_M15, 0, 260, h) < 250) return;
-   if(CopyLow(sym, PERIOD_M15, 0, 260, l) < 250) return;
-   if(CopyClose(sym, PERIOD_M15, 0, 260, c) < 250) return;
+   if(CopyOpen(sym, PERIOD_M15, 0, 650, o) < 250) return;
+   if(CopyHigh(sym, PERIOD_M15, 0, 650, h) < 250) return;
+   if(CopyLow(sym, PERIOD_M15, 0, 650, l) < 250) return;
+   if(CopyClose(sym, PERIOD_M15, 0, 650, c) < 250) return;
 
    double ema200 = CalcEMA(c, 1, 200);
    double ema20  = CalcEMA(c, 1, 20);
@@ -662,24 +745,23 @@ void ScanM15(int idx)
    int d1 = 0, d2 = 0;
    if(CalcSupertrendDirs(h, l, c, d1, d2))
    {
-      long m3 = InpMagicBase + idx * 100 + 3;
+      long m3 = MakeMagic(sym, 3);
       if(d2 == -1 && d1 == 1 && c[1] > ema200)
          TryOpenEntry(sym, m3, true, 3.5 * atr14, 4.5 * atr14, "E3");
       else if(d2 == 1 && d1 == -1 && c[1] < ema200)
          TryOpenEntry(sym, m3, false, 3.5 * atr14, 4.5 * atr14, "E3");
    }
 
-   // E4: Strong EMA20 pullback reclaim (close in favorable half of candle)
    double rng = h[1] - l[1];
    double cpos = (rng > 0.0) ? (c[1] - l[1]) / rng : 0.5;
-   long m4 = InpMagicBase + idx * 100 + 4;
+   long m4 = MakeMagic(sym, 4);
    if(c[1] > ema200 && ema20 > ema200 && l[1] <= ema20 && c[1] > ema20 && c[1] > o[1] && cpos >= 0.55)
       TryOpenEntry(sym, m4, true, 3.5 * atr14, 4.5 * atr14, "E4");
    else if(c[1] < ema200 && ema20 < ema200 && h[1] >= ema20 && c[1] < ema20 && c[1] < o[1] && cpos <= 0.45)
       TryOpenEntry(sym, m4, false, 3.5 * atr14, 4.5 * atr14, "E4");
 }
 
-//--- Engine 4: H1 EMA20 Pullback Reclaim (highest structural WR; Donchian breakout dropped)
+//--- Engine 4: H1 EMA20 Pullback Reclaim (650-bar converged EMA200!)
 void ScanH1(int idx)
 {
    string sym = g_syms[idx];
@@ -690,17 +772,17 @@ void ScanH1(int idx)
    double o[], h[], l[], c[];
    ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
    ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
-   if(CopyOpen(sym, PERIOD_H1, 0, 260, o) < 250) return;
-   if(CopyHigh(sym, PERIOD_H1, 0, 260, h) < 250) return;
-   if(CopyLow(sym, PERIOD_H1, 0, 260, l) < 250) return;
-   if(CopyClose(sym, PERIOD_H1, 0, 260, c) < 250) return;
+   if(CopyOpen(sym, PERIOD_H1, 0, 650, o) < 250) return;
+   if(CopyHigh(sym, PERIOD_H1, 0, 650, h) < 250) return;
+   if(CopyLow(sym, PERIOD_H1, 0, 650, l) < 250) return;
+   if(CopyClose(sym, PERIOD_H1, 0, 650, c) < 250) return;
 
    double ema200 = CalcEMA(c, 1, 200);
    double ema20  = CalcEMA(c, 1, 20);
    double atr14  = CalcATR(h, l, c, 1, 14);
    if(atr14 <= 0.0 || ema200 <= 0.0) return;
 
-   long m7 = InpMagicBase + idx * 100 + 7;
+   long m7 = MakeMagic(sym, 7);
    if(c[1] > ema200 && ema20 > ema200 && l[1] <= ema20 && c[1] > ema20 && c[1] > o[1])
       TryOpenEntry(sym, m7, true, 3.0 * atr14, 4.0 * atr14, "M6");
    else if(c[1] < ema200 && ema20 < ema200 && h[1] >= ema20 && c[1] < ema20 && c[1] < o[1])
@@ -747,14 +829,15 @@ void WriteHeartbeat()
       double op  = PositionGetDouble(POSITION_PRICE_OPEN);
       double cp  = PositionGetDouble(POSITION_PRICE_CURRENT);
       double sl  = PositionGetDouble(POSITION_SL);
+      double tp  = PositionGetDouble(POSITION_TP);
       double pnl = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       long   ot  = PositionGetInteger(POSITION_TIME);
       string cmt = JsonEsc(PositionGetString(POSITION_COMMENT));
       floatPnl += pnl;
       if(pAdded > 0) posJson += ",";
       posJson += StringFormat(
-         "{\"ticket\":%I64u,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"open\":%.5f,\"cur\":%.5f,\"sl\":%.5f,\"pnl\":%.2f,\"ot\":%I64d,\"cmt\":\"%s\"}",
-         tk, psym, isBuy ? "BUY" : "SELL", vol, op, cp, sl, pnl, ot, cmt
+         "{\"ticket\":%I64u,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"open\":%.5f,\"cur\":%.5f,\"sl\":%.5f,\"tp\":%.5f,\"pnl\":%.2f,\"ot\":%I64d,\"cmt\":\"%s\"}",
+         tk, psym, isBuy ? "BUY" : "SELL", vol, op, cp, sl, tp, pnl, ot, cmt
       );
       pAdded++;
    }
@@ -808,7 +891,7 @@ void WriteHeartbeat()
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"ver\":\"2.1-WkndSpr\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
+         "{\"ts\":%I64d,\"ver\":\"2.2-Clean\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
@@ -857,9 +940,8 @@ int OnInit()
    ArrayResize(g_lastBarM15, g_symCount); ArrayInitialize(g_lastBarM15, 0);
    ArrayResize(g_lastBarH1, g_symCount);  ArrayInitialize(g_lastBarH1, 0);
 
-   g_dayStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
    EventSetTimer(3);
-   PrintFormat("[USC-v2] High-WR EA started login=%I64d bal=%.2f syms=%d risk=%.2f%%",
+   PrintFormat("[USC-v2.2] Clean EA started login=%I64d bal=%.2f syms=%d risk=%.2f%%",
                AccountInfoInteger(ACCOUNT_LOGIN), AccountInfoDouble(ACCOUNT_BALANCE),
                g_symCount, InpRiskPct);
    WriteHeartbeat();

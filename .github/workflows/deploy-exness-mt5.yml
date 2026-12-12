@@ -136,9 +136,8 @@ jobs:
               "set -e",
               ("sudo curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/Exness_USC_MultiEngine.ex5 -o /opt/exness-mt5/mt5/MQL5/Experts/Exness_USC_Live.ex5"),
               "sudo sed -i \"s/^MT5_EA_NAME=.*/MT5_EA_NAME=Exness_USC_Live/\" /opt/exness-mt5/.env",
-              "sudo systemctl restart exness-mt5.service",
-              "sleep 45",
-              "systemctl is-active exness-mt5.service || true",
+              ("curl -fsSL https://raw.githubusercontent.com/Abishek17703/crypto-arb-bot/" + $sha + "/exness_mt5/install_mt5_ec2.sh | tr -d \"\\r\" > /tmp/install_mt5_ec2.sh"),
+              ("sudo bash /tmp/install_mt5_ec2.sh ghcr.io/abishek17703/crypto-arb-bot:mt5 " + $sha),
               "sudo cat /opt/exness-mt5/mt5/MQL5/Files/usc_bot_status.json 2>/dev/null || echo waiting"
             ]}')
           elif [ "${{ inputs.action }}" = "mt5_status" ]; then
