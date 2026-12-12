@@ -204,8 +204,13 @@ async function tick() {
         <td class="${cls(+c.pnl)}"><b>${fmtSignedUsd(+c.pnl)}</b> <span class="eng">(${(+c.pnl).toFixed(1)}c)</span></td>
       </tr>`).join("") : `<tr><td colspan="7" class="empty">No closed trades yet</td></tr>`;
 
+    const sprs = Array.isArray(d.spreads) ? d.spreads : [];
     const syms = (d.symbols || "").split(",").filter(Boolean);
-    $("syms").innerHTML = syms.map(s => `<span class="pill">${s}</span>`).join("");
+    $("syms").innerHTML = sprs.length ? sprs.map(s => {
+      const st = !s.open ? "CLOSED" : (s.ok ? `${(+s.bps).toFixed(1)}bp OK` : `${(+s.bps).toFixed(1)}bp SKIP`);
+      const c = !s.open ? "" : (s.ok ? "pos" : "neg");
+      return `<span class="pill"><b>${s.sym}</b> · <span class="${c}">${st}</span></span>`;
+    }).join("") : syms.map(s => `<span class="pill">${s}</span>`).join("");
   } catch (e) {
     $("dot").className = "dot";
     $("sync").textContent = "reconnecting…";

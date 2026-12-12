@@ -17,15 +17,17 @@ input double InpMaxLot         = 0.25;   // Hard safety lot cap during proving p
 input int    InpMaxPyrAdds     = 2;      // Max risk-free house-money pyramid adds
 input double InpDailyLossPct   = 2.0;    // Daily equity loss cap (%)
 input double InpMaxSpreadFrac  = 0.10;   // Strict spread guard (<= 10% of SL distance)
+input double InpMaxSpreadBps   = 6.0;    // Hard spread calculator cap (<= 6.0 bps; skips high-spread coins!)
 input int    InpMaxCampaigns   = 6;      // Max simultaneous uncorrelated campaigns
 input int    InpMagicBase      = 880000; // Base magic number
-input string InpSymbolsCSV     = "XAUUSDc,BTCUSDc,USDJPYc,GBPUSDc,XAGUSDc,ETHUSDc";
+input string InpSymbolsCSV     = "XAUUSDc,BTCUSDc,USDJPYc,GBPUSDc,XAGUSDc,ETHUSDc,SOLUSDc,XRPUSDc,LTCUSDc,BCHUSDc,BNBUSDc";
 
 CTrade trade;
 
 string   g_syms[];
 int      g_symCount = 0;
 datetime g_lastBarM1[];
+datetime g_lastBarM5[];
 datetime g_lastBarM15[];
 datetime g_lastBarH1[];
 int      g_dayKey = -1;
@@ -86,7 +88,35 @@ double CalcRiskLot(const string sym, double slDist)
 
 bool IsCrypto(const string sym)
 {
-   return (StringFind(sym, "BTC") >= 0 || StringFind(sym, "ETH") >= 0);
+   return (StringFind(sym, "BTC") >= 0 || StringFind(sym, "ETH") >= 0 ||
+           StringFind(sym, "SOL") >= 0 || StringFind(sym, "XRP") >= 0 ||
+           StringFind(sym, "LTC") >= 0 || StringFind(sym, "BCH") >= 0 ||
+           StringFind(sym, "BNB") >= 0);
+}
+
+//--- Live Spread Calculator (in bps) + strict pass/fail check
+double CalcSpreadBps(const string sym)
+{
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   if(bid <= 0.0 || ask <= 0.0 || ask < bid) return 9999.0;
+   double mid = 0.5 * (bid + ask);
+   return ((ask - bid) / mid) * 10000.0;
+}
+
+bool IsWeekendUTC()
+{
+   MqlDateTime dt;
+   TimeGMT(dt);
+   return (dt.day_of_week == 6 || (dt.day_of_week == 0 && dt.hour < 22) || (dt.day_of_week == 5 && dt.hour >= 21));
+}
+
+bool IsMarketLiveNow(const string sym)
+{
+   if(SymbolInfoInteger(sym, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_FULL) return false;
+   datetime lastTick = (datetime)SymbolInfoInteger(sym, SYMBOL_TIME);
+   if(lastTick <= 0) return false;
+   return ((TimeCurrent() - lastTick) <= 180);
 }
 
 bool IsMetal(const string sym)
@@ -300,6 +330,8 @@ void TryOpenEntry(const string sym, long magic, bool isBuy, double slDist, doubl
    double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
    if(bid <= 0.0 || ask <= 0.0) return;
    double spread = ask - bid;
+   double sprBps = CalcSpreadBps(sym);
+   if(sprBps > InpMaxSpreadBps) return;
    if(spread > slDist * InpMaxSpreadFrac) return;
 
    int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
@@ -487,6 +519,84 @@ void ManageOpenCampaigns()
    }
 }
 
+//--- Weekend Low-Spread Crypto Small-Movement Engine (W1: M5 Bollinger 2.0 + RSI5 Range Reclaim)
+int CountMagicOnly(const string sym, long magic)
+{
+   int cnt = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) == sym && PositionGetInteger(POSITION_MAGIC) == magic) cnt++;
+   }
+   return cnt;
+}
+
+void ScanWeekendM5(int idx)
+{
+   if(!IsWeekendUTC()) return;
+   string sym = g_syms[idx];
+   if(!IsCrypto(sym) || !IsMarketLiveNow(sym)) return;
+
+   datetime bt = iTime(sym, PERIOD_M5, 0);
+   if(bt == 0 || bt == g_lastBarM5[idx]) return;
+   g_lastBarM5[idx] = bt;
+
+   if(DailyLossCapHit()) return;
+   long magic = InpMagicBase + idx * 100 + 9; // Dedicated weekend scalp slot (max 1 per crypto coin)
+   if(CountMagicOnly(sym, magic) > 0) return;
+
+   double sprBps = CalcSpreadBps(sym);
+   if(sprBps > InpMaxSpreadBps) return; // Strict spread calculator gate!
+
+   double o[], h[], l[], c[];
+   ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
+   ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
+   if(CopyOpen(sym, PERIOD_M5, 0, 80, o) < 60) return;
+   if(CopyHigh(sym, PERIOD_M5, 0, 80, h) < 60) return;
+   if(CopyLow(sym, PERIOD_M5, 0, 80, l) < 60) return;
+   if(CopyClose(sym, PERIOD_M5, 0, 80, c) < 60) return;
+
+   double sma20 = CalcSMA(c, 1, 20);
+   double var20 = 0.0;
+   for(int i = 1; i <= 20; i++) { double d = c[i] - sma20; var20 += d * d; }
+   double sd20 = MathSqrt(var20 / 20.0);
+   double atr14 = CalcATR(h, l, c, 1, 14);
+   double rsiPrev = CalcRSI(c, 2, 5);
+   if(atr14 <= 0.0 || sd20 <= 0.0) return;
+
+   double lowerBB = sma20 - 1.9 * sd20;
+   double upperBB = sma20 + 1.9 * sd20;
+   double slDist  = MathMax(2.4 * atr14, sd20 * 1.4);
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   double spread = ask - bid;
+   if(spread > slDist * 0.12) return; // Never scalp if spread > 12% of SL!
+
+   double rng = h[1] - l[1];
+   if(rng <= 0.0) return;
+   double cpos = (c[1] - l[1]) / rng;
+   bool sigBuy  = ((l[1] <= lowerBB || l[2] <= lowerBB) && rsiPrev <= 24.0 && c[1] > o[1] && cpos >= 0.55);
+   bool sigSell = ((h[1] >= upperBB || h[2] >= upperBB) && rsiPrev >= 76.0 && c[1] < o[1] && cpos <= 0.45);
+   if(!sigBuy && !sigSell) return;
+
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double minStop = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
+   double effSL = MathMax(slDist, minStop + spread * 2.0);
+   double entry = sigBuy ? ask : bid;
+   double sl = sigBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
+   double tp = sigBuy ? NormalizeDouble(entry + 1.15 * effSL, digits) : NormalizeDouble(entry - 1.15 * effSL, digits);
+   double lot = CalcRiskLot(sym, effSL);
+   string cmt = StringFormat("W1|R=%.5f|T=%.5f", effSL, 1.8 * atr14);
+
+   trade.SetExpertMagicNumber(magic);
+   trade.SetDeviationInPoints(30);
+   bool ok = sigBuy ? trade.Buy(lot, sym, 0.0, sl, tp, cmt) : trade.Sell(lot, sym, 0.0, sl, tp, cmt);
+   if(ok)
+      PrintFormat("[USC-v2.1] WEEKEND W1 %s %s lot=%.2f spr=%.2fbps (%.1f%% of R) sl=%.2f tp=%.2f",
+                  sym, sigBuy ? "BUY" : "SELL", lot, sprBps, (spread / effSL) * 100.0, sl, tp);
+}
+
 //--- Engine 1: M1 Lon/NY RSI(5) Dip Reclaim (with H1 EMA50+EMA200 alignment)
 void ScanM1(int idx)
 {
@@ -608,8 +718,19 @@ void WriteHeartbeat()
    g_lastHeartbeat = TimeLocal();
 
    string symStr = "";
+   string sprJson = "[";
    for(int i = 0; i < g_symCount; i++)
+   {
       symStr += (i > 0 ? "," : "") + g_syms[i];
+      double sb = CalcSpreadBps(g_syms[i]);
+      bool liveNow = IsMarketLiveNow(g_syms[i]);
+      bool okSpr = (liveNow && sb <= InpMaxSpreadBps);
+      if(i > 0) sprJson += ",";
+      sprJson += StringFormat("{\"sym\":\"%s\",\"bps\":%.2f,\"open\":%s,\"ok\":%s}",
+                              g_syms[i], sb > 999 ? 0.0 : sb,
+                              liveNow ? "true" : "false", okSpr ? "true" : "false");
+   }
+   sprJson += "]";
 
    string posJson = "[";
    double floatPnl = 0.0;
@@ -685,7 +806,7 @@ void WriteHeartbeat()
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"ver\":\"2.0-HighWR\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"symbols\":\"%s\",\"positions\":%s,\"closed\":%s}\n",
+         "{\"ts\":%I64d,\"ver\":\"2.1-WkndSpr\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
@@ -701,7 +822,9 @@ void WriteHeartbeat()
          PositionsTotal(),
          CountTotalCampaigns(),
          DailyLossCapHit() ? "true" : "false",
+         InpMaxSpreadBps,
          symStr,
+         sprJson,
          posJson,
          dealsJson
       );
@@ -728,6 +851,7 @@ int OnInit()
       }
    }
    ArrayResize(g_lastBarM1, g_symCount);  ArrayInitialize(g_lastBarM1, 0);
+   ArrayResize(g_lastBarM5, g_symCount);  ArrayInitialize(g_lastBarM5, 0);
    ArrayResize(g_lastBarM15, g_symCount); ArrayInitialize(g_lastBarM15, 0);
    ArrayResize(g_lastBarH1, g_symCount);  ArrayInitialize(g_lastBarH1, 0);
 
@@ -752,6 +876,7 @@ void OnTimer()
    ManageOpenCampaigns();
    for(int i = 0; i < g_symCount; i++)
    {
+      ScanWeekendM5(i);
       ScanM1(i);
       ScanM15(i);
       ScanH1(i);
