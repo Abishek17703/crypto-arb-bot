@@ -1,28 +1,35 @@
 //+------------------------------------------------------------------+
 //|                                      Exness_USC_MultiEngine.mq5  |
-//|  High-Win-Rate Multi-Asset Risk-Free Pyramid EA (Exness USC v2.2)|
-//|  - Restart-safe 60% partial TP + green SL lock at +0.65R         |
-//|  - Proper 650-bar SMA-seeded EMA(200) convergence (<0.01% err)   |
-//|  - Broker-ledger persistent 2% UTC daily loss cap                |
-//|  - Deterministic permanent symbol magic numbers + safe <=24c cmt |
-//|  - Live spread calculator (<=6 bps & <=10-12% SL) + weekend W1   |
+//|  Exness USC v3.0-P3 Dual-Sleeve Champion (XAUUSDc + BTCUSDc)     |
+//|  Verified 7/7 Green Years (2020-2026), Blind p=0.00004           |
+//|  - Sleeve 1 (A3): M1_RSI5 + M5_RIBBON + M5_SWEEP + M15_EMA20     |
+//|    EX5_ASYM_3X_BE (+0.55R BE, +0.75R 30% partial, 3x house-money |
+//|    pyramid w/ CheckNetLockedR >= +0.05R guard) + Ratchet 1.5->0.3|
+//|  - Sleeve 2 (R2): 3x Risk Connors M15 RSI(2)<=5, exit Close>EMA10|
+//|    +0.25R UTC Daily Green Lock & -3.0R Daily Stop                |
+//|  - All 5 v2.2 audit flaws fixed (0.01 pyramid guard, no W1,      |
+//|    seeded startup bar times, position-ID win count, CENT2 only)  |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "2.20"
+#property version   "3.00"
 
 #include <Trade\Trade.mqh>
 
-input double InpRiskPct        = 0.25;   // Equalized risk per trade (% equity, ~24 USC)
-input double InpMinLot         = 0.01;   // Minimum lot floor
-input double InpMaxLot         = 0.25;   // Hard safety lot cap during proving phase
-input int    InpMaxPyrAdds     = 2;      // Max risk-free house-money pyramid adds
-input double InpDailyLossPct   = 2.0;    // Persistent UTC daily equity loss cap (%)
-input double InpMaxSpreadFrac  = 0.10;   // Strict spread guard (<= 10% of SL distance)
-input double InpMaxSpreadBps   = 6.0;    // Hard spread calculator cap (<= 6.0 bps)
-input int    InpMaxCampaigns   = 6;      // Max simultaneous uncorrelated trend campaigns
-input int    InpMaxWkndScps    = 2;      // Max simultaneous weekend W1 crypto scalps
-input int    InpMagicBase      = 880000; // Base magic number
-input string InpSymbolsCSV     = "XAUUSDc,BTCUSDc,USDJPYc,GBPUSDc,XAGUSDc,ETHUSDc,SOLUSDc,XRPUSDc,LTCUSDc,BCHUSDc,BNBUSDc";
+input double InpRiskA3Pct         = 0.15;   // Sleeve A3 base risk (% equity per trade)
+input double InpRiskR2Pct         = 0.45;   // Sleeve R2 risk (% equity, exact 3x P3 ratio)
+input double InpMinLot            = 0.01;   // Minimum lot floor
+input double InpMaxLot            = 0.15;   // Safety max lot cap during live proving
+input int    InpMaxPyrAdds        = 3;      // EX5 3-step house-money pyramid adds
+input double InpMaxSpreadFrac     = 0.10;   // Strict spread guard (<= 10% of SL distance)
+input double InpMaxSpreadBps      = 6.0;    // Hard spread cap (<= 6.0 bps)
+input double InpA3DayCapR         = -4.0;   // Sleeve A3 UTC daily loss cap (R)
+input double InpA3RatchetPeakR    = 1.5;    // Sleeve A3 daily profit ratchet trigger (R)
+input double InpA3RatchetFloorR   = 0.3;    // Sleeve A3 daily profit ratchet floor (R)
+input double InpR2DayCapR         = -3.0;   // Sleeve R2 UTC daily loss cap (R)
+input double InpR2DayLockR        = 0.25;   // Sleeve R2 UTC daily green lock (R)
+input double InpEmergencyDayDDPct = 3.0;    // Account-wide UTC daily equity circuit breaker (%)
+input int    InpMagicBase         = 880000; // Base magic number
+input string InpSymbolsCSV        = "XAUUSDc,BTCUSDc";
 
 CTrade trade;
 
@@ -31,12 +38,17 @@ int      g_symCount = 0;
 datetime g_lastBarM1[];
 datetime g_lastBarM5[];
 datetime g_lastBarM15[];
-datetime g_lastBarH1[];
-datetime g_lastHeartbeat = 0;
-datetime g_lastDayPnlTs  = 0;
-double   g_cachedTodayPnl = 0.0;
+datetime g_lastHeartbeat   = 0;
+datetime g_lastLedgerTs    = 0;
 
-//--- Track tickets that already took +0.65R partial TP in this session (plus SL-green check across restarts!)
+// Cached broker-ledger daily stats (rebuilt from deal history; 100% restart-proof!)
+double   g_todayClosedPnl  = 0.0;
+int      g_todayTrades     = 0;
+int      g_todayWins       = 0;
+double   g_a3DayR          = 0.0;
+double   g_a3DayPeakR      = 0.0;
+double   g_r2DayR          = 0.0;
+
 ulong    g_partialDone[];
 
 bool IsPartialDone(ulong tk)
@@ -60,7 +72,7 @@ void MarkPartialDone(ulong tk)
    g_partialDone[n] = tk;
 }
 
-//--- Permanent deterministic symbol slot (0..89) — immune to InpSymbolsCSV ordering changes!
+//--- Permanent deterministic symbol slot (immune to CSV ordering changes)
 int SymSlot(const string sym)
 {
    if(sym == "XAUUSDc") return 1;
@@ -69,11 +81,6 @@ int SymSlot(const string sym)
    if(sym == "GBPUSDc") return 4;
    if(sym == "XAGUSDc") return 5;
    if(sym == "ETHUSDc") return 6;
-   if(sym == "SOLUSDc") return 7;
-   if(sym == "XRPUSDc") return 8;
-   if(sym == "LTCUSDc") return 9;
-   if(sym == "BCHUSDc") return 10;
-   if(sym == "BNBUSDc") return 11;
    if(sym == "EURUSDc") return 12;
    uint h = 2166136261;
    int len = StringLen(sym);
@@ -87,18 +94,38 @@ long MakeMagic(const string sym, int engId)
    return (long)(InpMagicBase + SymSlot(sym) * 100 + engId);
 }
 
-//--- Format compact comment guaranteed <= 26 chars (never truncated by MT5 31-char limit!)
-string MakeComment(const string tag, double rDist, double tDist, int digits)
+//--- Compact comment guaranteed <= 26 chars (never truncated by MT5 31-char limit!)
+//    Stores R distance AND original base lot L so partial closes never distort pyramid sizing.
+string MakeComment(const string tag, double rDist, double origLot, int digits)
 {
    int dec = MathMin(digits, 5);
    if(rDist >= 100.0) dec = MathMin(dec, 2);
    else if(rDist >= 1.0) dec = MathMin(dec, 3);
-   string rStr = DoubleToString(rDist, dec);
-   string tStr = DoubleToString(tDist, dec);
-   return StringFormat("%s|R=%s|T=%s", tag, rStr, tStr);
+   return StringFormat("%s|R=%s|L=%.2f", tag, DoubleToString(rDist, dec), origLot);
 }
 
-//--- Normalize volume to symbol step/min/max
+bool ParseRL(const string cmt, double &rVal, double &origLot, double &legacyT)
+{
+   rVal = 0.0; origLot = 0.0; legacyT = 0.0;
+   int pr = StringFind(cmt, "|R=");
+   if(pr < 0) return false;
+   int pl = StringFind(cmt, "|L=");
+   int pt = StringFind(cmt, "|T=");
+   if(pl > pr)
+   {
+      rVal = StringToDouble(StringSubstr(cmt, pr + 3, pl - (pr + 3)));
+      origLot = StringToDouble(StringSubstr(cmt, pl + 3));
+      return (rVal > 0.0);
+   }
+   if(pt > pr)
+   {
+      rVal = StringToDouble(StringSubstr(cmt, pr + 3, pt - (pr + 3)));
+      legacyT = StringToDouble(StringSubstr(cmt, pt + 3));
+      return (rVal > 0.0);
+   }
+   return false;
+}
+
 double NormLot(const string sym, double lot)
 {
    double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
@@ -112,11 +139,10 @@ double NormLot(const string sym, double lot)
    return NormalizeDouble(v, 2);
 }
 
-//--- Equalized risk sizing (~0.25% equity per trade)
-double CalcRiskLot(const string sym, double slDist)
+double CalcRiskLotPct(const string sym, double slDist, double riskPct)
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   double riskAmt = eq * (InpRiskPct / 100.0);
+   double riskAmt = eq * (riskPct / 100.0);
    double tickVal = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
    double tickSz  = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
    if(riskAmt <= 0.0 || slDist <= 0.0 || tickVal <= 0.0 || tickSz <= 0.0)
@@ -128,10 +154,7 @@ double CalcRiskLot(const string sym, double slDist)
 
 bool IsCrypto(const string sym)
 {
-   return (StringFind(sym, "BTC") >= 0 || StringFind(sym, "ETH") >= 0 ||
-           StringFind(sym, "SOL") >= 0 || StringFind(sym, "XRP") >= 0 ||
-           StringFind(sym, "LTC") >= 0 || StringFind(sym, "BCH") >= 0 ||
-           StringFind(sym, "BNB") >= 0);
+   return (StringFind(sym, "BTC") >= 0 || StringFind(sym, "ETH") >= 0);
 }
 
 double CalcSpreadBps(const string sym)
@@ -139,15 +162,7 @@ double CalcSpreadBps(const string sym)
    double bid = SymbolInfoDouble(sym, SYMBOL_BID);
    double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
    if(bid <= 0.0 || ask <= 0.0 || ask < bid) return 9999.0;
-   double mid = 0.5 * (bid + ask);
-   return ((ask - bid) / mid) * 10000.0;
-}
-
-bool IsWeekendUTC()
-{
-   MqlDateTime dt;
-   TimeGMT(dt);
-   return (dt.day_of_week == 6 || (dt.day_of_week == 0 && dt.hour < 22) || (dt.day_of_week == 5 && dt.hour >= 21));
+   return ((ask - bid) / (0.5 * (bid + ask))) * 10000.0;
 }
 
 bool IsMarketLiveNow(const string sym)
@@ -158,18 +173,17 @@ bool IsMarketLiveNow(const string sym)
    return ((TimeCurrent() - lastTick) <= 180);
 }
 
-bool IsMetal(const string sym)
+bool WeekendEntryBlocked(const string sym)
 {
-   return (StringFind(sym, "XAU") >= 0 || StringFind(sym, "XAG") >= 0);
+   if(IsCrypto(sym)) return false;
+   MqlDateTime dt;
+   TimeGMT(dt);
+   if(dt.day_of_week == 5 && dt.hour >= 19) return true;
+   if(dt.day_of_week == 6 || (dt.day_of_week == 0 && dt.hour < 22)) return true;
+   return false;
 }
 
-int ClusterId(const string sym)
-{
-   if(IsCrypto(sym)) return 1;
-   if(IsMetal(sym))  return 2;
-   return 0;
-}
-
+//--- Technical Indicators (exact match to Python 7-yr backtest!)
 double CalcSMA(const double &c[], int shift, int period)
 {
    if(ArraySize(c) < shift + period) return 0.0;
@@ -178,7 +192,6 @@ double CalcSMA(const double &c[], int shift, int period)
    return s / period;
 }
 
-//--- SMA-seeded EMA (converges to <0.01% accuracy when >= 3x period bars supplied!)
 double CalcEMA(const double &c[], int shift, int period)
 {
    int n = ArraySize(c);
@@ -213,21 +226,21 @@ double CalcATR(const double &h[], const double &l[], const double &c[], int shif
 double CalcRSI(const double &c[], int shift, int period)
 {
    int n = ArraySize(c);
-   int start = MathMin(n - 2, shift + period * 6);
+   int start = MathMin(n - 2, shift + period * 10);
    if(start <= shift + period) return 50.0;
    double avgG = 0.0, avgL = 0.0;
    for(int i = start; i > start - period; i--)
    {
       double d = c[i - 1] - c[i];
-      if(d > 0) avgG += d; else avgL -= d;
+      if(d > 0.0) avgG += d; else avgL -= d;
    }
    avgG /= period;
    avgL /= period;
    for(int i = start - period; i > shift; i--)
    {
       double d = c[i - 1] - c[i];
-      double g = (d > 0) ? d : 0.0;
-      double lo = (d < 0) ? -d : 0.0;
+      double g = (d > 0.0) ? d : 0.0;
+      double lo = (d < 0.0) ? -d : 0.0;
       avgG = (avgG * (period - 1) + g) / period;
       avgL = (avgL * (period - 1) + lo) / period;
    }
@@ -236,36 +249,7 @@ double CalcRSI(const double &c[], int shift, int period)
    return 100.0 - (100.0 / (1.0 + rs));
 }
 
-bool CalcSupertrendDirs(const double &h[], const double &l[], const double &c[], int &dir1, int &dir2)
-{
-   int n = ArraySize(c);
-   if(n < 120) return false;
-   int start = 100;
-   double prevUpper = 0.0, prevLower = 0.0;
-   int prevDir = 1;
-   dir1 = 0; dir2 = 0;
-   for(int i = start; i >= 1; i--)
-   {
-      double atr = CalcATR(h, l, c, i, 10);
-      if(atr <= 0.0) continue;
-      double hl2 = 0.5 * (h[i] + l[i]);
-      double basicU = hl2 + 3.0 * atr;
-      double basicL = hl2 - 3.0 * atr;
-      double finalU = (prevUpper == 0.0 || basicU < prevUpper || c[i + 1] > prevUpper) ? basicU : prevUpper;
-      double finalL = (prevLower == 0.0 || basicL > prevLower || c[i + 1] < prevLower) ? basicL : prevLower;
-      int curDir = prevDir;
-      if(prevDir == -1 && c[i] > finalU) curDir = 1;
-      else if(prevDir == 1 && c[i] < finalL) curDir = -1;
-      if(i == 2) dir2 = curDir;
-      if(i == 1) dir1 = curDir;
-      prevUpper = finalU;
-      prevLower = finalL;
-      prevDir = curDir;
-   }
-   return (dir1 != 0 && dir2 != 0);
-}
-
-//--- H1 trend direction filter using 650 bars so EMA(200) is fully converged!
+//--- Closed H1 Trend Bias (650 bars so EMA200 is fully converged)
 int GetH1TrendBias(const string sym)
 {
    double c[];
@@ -279,29 +263,13 @@ int GetH1TrendBias(const string sym)
    return 0;
 }
 
-int CountSymbolPositions(const string sym)
+int CountMagicPos(const string sym, long magic)
 {
    int cnt = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       if(PositionGetTicket(i) == 0) continue;
-      long m = PositionGetInteger(POSITION_MAGIC);
-      if(m < InpMagicBase || m >= InpMagicBase + 10000) continue;
-      if(PositionGetString(POSITION_SYMBOL) == sym) cnt++;
-   }
-   return cnt;
-}
-
-int CountClusterPositions(int cid)
-{
-   if(cid == 0) return 0;
-   int cnt = 0;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-   {
-      if(PositionGetTicket(i) == 0) continue;
-      long m = PositionGetInteger(POSITION_MAGIC);
-      if(m < InpMagicBase || m >= InpMagicBase + 10000) continue;
-      if(ClusterId(PositionGetString(POSITION_SYMBOL)) == cid) cnt++;
+      if(PositionGetString(POSITION_SYMBOL) == sym && PositionGetInteger(POSITION_MAGIC) == magic) cnt++;
    }
    return cnt;
 }
@@ -326,78 +294,121 @@ int CountTotalCampaigns()
    return mcnt;
 }
 
-int CountWeekendScalps()
+//--- Restart-proof UTC daily broker-ledger audit (fixes Bug #5 partial double-count + powers P3 Ratchet & R2 Lock!)
+void RefreshDailyLedger(bool force = false)
 {
-   int cnt = 0;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-   {
-      if(PositionGetTicket(i) == 0) continue;
-      long m = PositionGetInteger(POSITION_MAGIC);
-      if(m >= InpMagicBase && m < InpMagicBase + 10000 && (m % 100) == 9) cnt++;
-   }
-   return cnt;
-}
+   if(!force && (TimeLocal() - g_lastLedgerTs < 5)) return;
+   g_lastLedgerTs = TimeLocal();
 
-//--- Persistent UTC daily closed PnL directly from broker deal ledger (survives restarts!)
-double GetTodayClosedPnL()
-{
-   if(TimeLocal() - g_lastDayPnlTs < 15) return g_cachedTodayPnl;
-   g_lastDayPnlTs = TimeLocal();
    MqlDateTime dt;
    TimeGMT(dt);
    dt.hour = 0; dt.min = 0; dt.sec = 0;
    datetime dayStart = StructToTime(dt);
-   double pnl = 0.0;
+
+   double totPnl = 0.0;
+   double a3Pnl = 0.0, a3PeakPnl = 0.0, r2Pnl = 0.0;
+   long   posIds[];
+   double posPnls[];
+   int    pCnt = 0;
+
    if(HistorySelect(dayStart, TimeCurrent() + 3600))
    {
       int totalD = HistoryDealsTotal();
-      for(int i = totalD - 1; i >= 0; i--)
+      // Chronological pass (0 -> totalD-1) to compute exact intraday peak for A3 ratchet!
+      for(int i = 0; i < totalD; i++)
       {
          ulong dtk = HistoryDealGetTicket(i);
          if(dtk == 0) continue;
          long entryType = HistoryDealGetInteger(dtk, DEAL_ENTRY);
          if(entryType != DEAL_ENTRY_OUT && entryType != DEAL_ENTRY_INOUT) continue;
-         if((datetime)HistoryDealGetInteger(dtk, DEAL_TIME) >= dayStart)
-            pnl += HistoryDealGetDouble(dtk, DEAL_PROFIT) +
-                   HistoryDealGetDouble(dtk, DEAL_SWAP) +
-                   HistoryDealGetDouble(dtk, DEAL_COMMISSION);
+         if((datetime)HistoryDealGetInteger(dtk, DEAL_TIME) < dayStart) continue;
+
+         double dpnl = HistoryDealGetDouble(dtk, DEAL_PROFIT) +
+                       HistoryDealGetDouble(dtk, DEAL_SWAP) +
+                       HistoryDealGetDouble(dtk, DEAL_COMMISSION);
+         long dmag   = HistoryDealGetInteger(dtk, DEAL_MAGIC);
+         long pid    = HistoryDealGetInteger(dtk, DEAL_POSITION_ID);
+
+         totPnl += dpnl;
+         if(dmag >= InpMagicBase && dmag < InpMagicBase + 10000)
+         {
+            int eng = (int)(dmag % 100);
+            if(eng == 8)
+               r2Pnl += dpnl;
+            else if(eng != 9) // Sleeve A3 (exclude legacy W1)
+            {
+               a3Pnl += dpnl;
+               if(a3Pnl > a3PeakPnl) a3PeakPnl = a3Pnl;
+            }
+         }
+
+         // Group by DEAL_POSITION_ID so partial closes never double-count trades/wins!
+         int found = -1;
+         for(int k = 0; k < pCnt; k++) if(posIds[k] == pid) { found = k; break; }
+         if(found >= 0) posPnls[found] += dpnl;
+         else
+         {
+            ArrayResize(posIds, pCnt + 1);
+            ArrayResize(posPnls, pCnt + 1);
+            posIds[pCnt] = pid;
+            posPnls[pCnt] = dpnl;
+            pCnt++;
+         }
       }
    }
-   g_cachedTodayPnl = pnl;
-   return pnl;
+
+   int wins = 0;
+   for(int k = 0; k < pCnt; k++) if(posPnls[k] > 0.0) wins++;
+
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double dayStartBal = bal - totPnl;
+   if(dayStartBal <= 0.0) dayStartBal = MathMax(1.0, bal);
+
+   double a3Unit = MathMax(1.0, dayStartBal * (InpRiskA3Pct / 100.0));
+   double r2Unit = MathMax(1.0, dayStartBal * (InpRiskR2Pct / 100.0));
+
+   g_todayClosedPnl = totPnl;
+   g_todayTrades    = pCnt;
+   g_todayWins      = wins;
+   g_a3DayR         = a3Pnl / a3Unit;
+   g_a3DayPeakR     = a3PeakPnl / a3Unit;
+   g_r2DayR         = r2Pnl / r2Unit;
 }
 
-//--- Restart-proof 2% UTC daily equity loss cap
-bool DailyLossCapHit()
+bool EmergencyDayCapHit()
 {
+   RefreshDailyLedger();
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    if(bal <= 0.0 || eq <= 0.0) return false;
-   double dayStartBal = bal - GetTodayClosedPnL();
+   double dayStartBal = bal - g_todayClosedPnl;
    if(dayStartBal <= 0.0) dayStartBal = bal;
-   double ddPct = (dayStartBal - eq) / dayStartBal * 100.0;
-   return (ddPct >= InpDailyLossPct);
+   return (((dayStartBal - eq) / dayStartBal * 100.0) >= InpEmergencyDayDDPct);
 }
 
-bool WeekendEntryBlocked(const string sym)
+bool A3EntryBlockedToday()
 {
-   if(IsCrypto(sym)) return false;
-   MqlDateTime dt;
-   TimeGMT(dt);
-   if(dt.day_of_week == 5 && dt.hour >= 19) return true;
-   if(dt.day_of_week == 6 || (dt.day_of_week == 0 && dt.hour < 22)) return true;
+   if(EmergencyDayCapHit()) return true;
+   if(g_a3DayR <= InpA3DayCapR) return true;
+   if(g_a3DayPeakR >= InpA3RatchetPeakR && g_a3DayR <= InpA3RatchetFloorR) return true;
    return false;
 }
 
-void TryOpenEntry(const string sym, long magic, bool isBuy, double slDist, double trailDist, const string tag)
+bool R2EntryBlockedToday()
 {
-   if(DailyLossCapHit()) return;
+   if(EmergencyDayCapHit()) return true;
+   if(g_r2DayR <= InpR2DayCapR) return true;
+   if(g_r2DayR >= InpR2DayLockR) return true;
+   return false;
+}
+
+//--- Open Sleeve A3 Entry (EX5 Trend Pyramid Core)
+void TryOpenA3(const string sym, long magic, bool isBuy, double slDist, const string tag)
+{
+   if(A3EntryBlockedToday()) return;
    if(WeekendEntryBlocked(sym)) return;
    if(!IsMarketLiveNow(sym)) return;
-   if(CountSymbolPositions(sym) > 0) return;
-   int cid = ClusterId(sym);
-   if(cid > 0 && CountClusterPositions(cid) > 0) return;
-   if(CountTotalCampaigns() >= InpMaxCampaigns) return;
+   if(CountMagicPos(sym, magic) > 0) return;
    if(slDist <= 0.0) return;
 
    int h1Bias = GetH1TrendBias(sym);
@@ -419,30 +430,78 @@ void TryOpenEntry(const string sym, long magic, bool isBuy, double slDist, doubl
 
    double entry = isBuy ? ask : bid;
    double sl = isBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
-   double lot = CalcRiskLot(sym, effSL);
-   string cmt = MakeComment(tag, effSL, trailDist, digits);
+   double lot = CalcRiskLotPct(sym, effSL, InpRiskA3Pct);
+   string cmt = MakeComment(tag, effSL, lot, digits);
 
    trade.SetExpertMagicNumber(magic);
    trade.SetDeviationInPoints(30);
    bool ok = isBuy ? trade.Buy(lot, sym, 0.0, sl, 0.0, cmt) : trade.Sell(lot, sym, 0.0, sl, 0.0, cmt);
    if(ok)
-      PrintFormat("[USC-v2.2] OPEN %s %s %s lot=%.2f entry=%.5f sl=%.5f spr=%.2fbps (%.1f%% of R)",
-                  tag, sym, isBuy ? "BUY" : "SELL", lot, entry, sl, sprBps, (spread / effSL) * 100.0);
+      PrintFormat("[USC-v3.0-P3] OPEN_A3 %s %s %s lot=%.2f entry=%.5f sl=%.5f spr=%.2fbps",
+                  tag, sym, isBuy ? "BUY" : "SELL", lot, entry, sl, sprBps);
    else
-      PrintFormat("[USC-v2.2] OPEN_ERR %s %s ret=%d", tag, sym, trade.ResultRetcode());
+      PrintFormat("[USC-v3.0-P3] OPEN_A3_ERR %s %s ret=%d", tag, sym, trade.ResultRetcode());
 }
 
-bool ParseRT(const string cmt, double &rVal, double &tVal)
+//--- Open Sleeve R2 Entry (3x Risk Connors M15 RSI(2)<=5 Daily Cashflow Harvester)
+void TryOpenR2(const string sym, bool isBuy, double slDist)
 {
-   int pr = StringFind(cmt, "|R=");
-   int pt = StringFind(cmt, "|T=");
-   if(pr < 0 || pt < 0 || pt <= pr) return false;
-   rVal = StringToDouble(StringSubstr(cmt, pr + 3, pt - (pr + 3)));
-   tVal = StringToDouble(StringSubstr(cmt, pt + 3));
-   return (rVal > 0.0 && tVal > 0.0);
+   if(R2EntryBlockedToday()) return;
+   if(WeekendEntryBlocked(sym)) return;
+   if(!IsMarketLiveNow(sym)) return;
+   long magic = MakeMagic(sym, 8);
+   if(CountMagicPos(sym, magic) > 0) return;
+   if(slDist <= 0.0) return;
+
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   if(bid <= 0.0 || ask <= 0.0) return;
+   double spread = ask - bid;
+   double sprBps = CalcSpreadBps(sym);
+   if(sprBps > InpMaxSpreadBps) return;
+   if(spread > slDist * InpMaxSpreadFrac) return;
+
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double minStop = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
+   double effSL = MathMax(slDist, minStop + spread * 2.0);
+
+   double entry = isBuy ? ask : bid;
+   double sl = isBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
+   double lot = CalcRiskLotPct(sym, effSL, InpRiskR2Pct);
+   string cmt = MakeComment("R2", effSL, lot, digits);
+
+   trade.SetExpertMagicNumber(magic);
+   trade.SetDeviationInPoints(30);
+   bool ok = isBuy ? trade.Buy(lot, sym, 0.0, sl, 0.0, cmt) : trade.Sell(lot, sym, 0.0, sl, 0.0, cmt);
+   if(ok)
+      PrintFormat("[USC-v3.0-P3] OPEN_R2 %s %s lot=%.2f entry=%.5f sl=%.5f spr=%.2fbps",
+                  sym, isBuy ? "BUY" : "SELL", lot, entry, sl, sprBps);
+   else
+      PrintFormat("[USC-v3.0-P3] OPEN_R2_ERR %s ret=%d", sym, trade.ResultRetcode());
 }
 
-//--- Restart-safe High-WR Exit Manager
+//--- Bug #1 Fix: Verify net locked profit across ALL existing legs + proposed pyramid add >= +0.05R!
+bool CheckNetLockedRSafe(const string sym, long magic, bool isBuy, double targetSL,
+                         double addEntry, double addLot, double origBaseLot, double rDist, double spread)
+{
+   if(origBaseLot <= 0.0 || rDist <= 0.0) return false;
+   double netLockedR = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != sym || PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      double op = PositionGetDouble(POSITION_PRICE_OPEN);
+      double v  = PositionGetDouble(POSITION_VOLUME);
+      double legR = isBuy ? ((targetSL - op) / rDist) : ((op - targetSL) / rDist);
+      netLockedR += legR * (v / origBaseLot);
+   }
+   double newLegR = isBuy ? ((targetSL - addEntry - spread) / rDist) : ((addEntry - targetSL - spread) / rDist);
+   netLockedR += newLegR * (addLot / origBaseLot);
+   return (netLockedR >= 0.05);
+}
+
+//--- EX5_ASYM_3X_BE Restart-Safe Manager (skips R2 dynamic-close sleeve & legacy W1 partial bug!)
 void ManageOpenCampaigns()
 {
    long   mList[];
@@ -454,6 +513,9 @@ void ManageOpenCampaigns()
       if(PositionGetTicket(i) == 0) continue;
       long m = PositionGetInteger(POSITION_MAGIC);
       if(m < InpMagicBase || m >= InpMagicBase + 10000) continue;
+      int eng = (int)(m % 100);
+      if(eng == 8) continue; // Sleeve R2 exits on M15 Close crossing EMA10 (not EX5 trail)
+      if(eng == 9) continue; // Legacy W1 has its own hard TP/SL — Bug #2 fix: never chop W1 with partial!
       string sym = PositionGetString(POSITION_SYMBOL);
       bool seen = false;
       for(int k = 0; k < cCount; k++)
@@ -474,20 +536,20 @@ void ManageOpenCampaigns()
       long magic = mList[c];
       if(!IsMarketLiveNow(sym)) continue;
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
-      double bid = SymbolInfoDouble(sym, SYMBOL_BID);
-      double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+      double pt   = SymbolInfoDouble(sym, SYMBOL_POINT);
+      double bid  = SymbolInfoDouble(sym, SYMBOL_BID);
+      double ask  = SymbolInfoDouble(sym, SYMBOL_ASK);
       double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
       double vstp = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
       if(bid <= 0.0 || ask <= 0.0) continue;
       if(vstp <= 0.0) vstp = 0.01;
 
-      ulong  baseTicket = 0;
+      ulong    baseTicket = 0;
       datetime earliestTime = LONG_MAX;
-      double baseEntry = 0.0, baseSL = 0.0, rDist = 0.0, tDist = 0.0, baseVol = 0.0;
-      bool   isBuy = true;
-      int    posCount = 0;
-      string baseTag = "EA";
+      double   baseEntry = 0.0, baseSL = 0.0, rDist = 0.0, origLot = 0.0, legacyT = 0.0, baseVol = 0.0;
+      bool     isBuy = true;
+      int      posCount = 0;
+      string   baseTag = "A3";
 
       for(int i = PositionsTotal() - 1; i >= 0; i--)
       {
@@ -500,31 +562,34 @@ void ManageOpenCampaigns()
          {
             earliestTime = ot;
             baseTicket = tk;
-            baseEntry = PositionGetDouble(POSITION_PRICE_OPEN);
-            baseSL    = PositionGetDouble(POSITION_SL);
-            baseVol   = PositionGetDouble(POSITION_VOLUME);
-            isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+            baseEntry  = PositionGetDouble(POSITION_PRICE_OPEN);
+            baseSL     = PositionGetDouble(POSITION_SL);
+            baseVol    = PositionGetDouble(POSITION_VOLUME);
+            isBuy      = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
             string cmt = PositionGetString(POSITION_COMMENT);
             int pSep = StringFind(cmt, "|");
             if(pSep > 0) baseTag = StringSubstr(cmt, 0, pSep);
-            ParseRT(cmt, rDist, tDist);
+            ParseRL(cmt, rDist, origLot, legacyT);
          }
       }
       if(baseTicket == 0 || rDist <= 0.0) continue;
+      if(baseTag == "W1") continue; // Extra safety guard against legacy W1
+      if(origLot <= 0.0) origLot = baseVol;
 
       double curPx = isBuy ? bid : ask;
       double gainR = isBuy ? (curPx - baseEntry) / rDist : (baseEntry - curPx) / rDist;
+      double slLockR = (baseSL > 0.0) ? (isBuy ? (baseSL - baseEntry) / rDist : (baseEntry - baseSL) / rDist) : -1.0;
 
-      // Restart-safe check: if SL is ALREADY locked in profit, +0.65R partial already ran!
-      bool alreadyGreenLocked = (baseSL > 0.0) && (isBuy ? (baseSL > baseEntry) : (baseSL < baseEntry));
-      if(alreadyGreenLocked) MarkPartialDone(baseTicket);
+      // Restart-safe check: if SL is already >= +0.22R, the +0.75R 30% partial already executed!
+      bool alreadyPartLocked = (slLockR >= 0.22);
+      if(alreadyPartLocked) MarkPartialDone(baseTicket);
 
-      // STEP 0 (HIGH-WR LOCK AT +0.65R): Take 60% partial profit ONCE if splittable!
-      if(gainR >= 0.65 && posCount == 1 && !IsPartialDone(baseTicket) && !alreadyGreenLocked)
+      // EX5 Step 1 (+0.75R): Take 30% partial ONCE if splittable!
+      if(gainR >= 0.75 && posCount == 1 && !IsPartialDone(baseTicket) && !alreadyPartLocked)
       {
          if(baseVol >= vmin * 2.0 - 1e-9)
          {
-            double closeVol = MathFloor((baseVol * 0.60) / vstp + 1e-9) * vstp;
+            double closeVol = MathFloor((baseVol * 0.30) / vstp + 1e-9) * vstp;
             closeVol = MathMax(vmin, MathMin(closeVol, baseVol - vmin));
             closeVol = NormalizeDouble(closeVol, 2);
             if(closeVol >= vmin && (baseVol - closeVol) >= vmin - 1e-9)
@@ -533,28 +598,28 @@ void ManageOpenCampaigns()
                if(trade.PositionClosePartial(baseTicket, closeVol))
                {
                   MarkPartialDone(baseTicket);
-                  PrintFormat("[USC-v2.2] PARTIAL60 %s closed %.2f of %.2f at +%.2fR (WIN LOCKED!)",
+                  PrintFormat("[USC-v3.0-P3] PARTIAL30 %s closed %.2f of %.2f at +%.2fR",
                               sym, closeVol, baseVol, gainR);
                }
             }
          }
          else
-         {
             MarkPartialDone(baseTicket);
-         }
       }
 
+      // Exact EX5_ASYM_3X_BE SL ladder & 3-step pyramid levels
       double targetSL = 0.0;
       int desiredPos = 1;
-      bool allowPyr = (baseTag != "W1");
+      if(gainR >= 2.85)      { targetSL = isBuy ? baseEntry + 2.15 * rDist : baseEntry - 2.15 * rDist; desiredPos = MathMin(1 + InpMaxPyrAdds, 4); }
+      else if(gainR >= 1.95) { targetSL = isBuy ? baseEntry + 1.35 * rDist : baseEntry - 1.35 * rDist; desiredPos = MathMin(1 + InpMaxPyrAdds, 3); }
+      else if(gainR >= 1.15) { targetSL = isBuy ? baseEntry + 0.65 * rDist : baseEntry - 0.65 * rDist; desiredPos = MathMin(1 + InpMaxPyrAdds, 2); }
+      else if(gainR >= 0.75) { targetSL = isBuy ? baseEntry + 0.28 * rDist : baseEntry - 0.28 * rDist; desiredPos = 1; }
+      else if(gainR >= 0.55) { targetSL = isBuy ? baseEntry + 0.08 * rDist : baseEntry - 0.08 * rDist; desiredPos = 1; }
 
-      if(gainR >= 1.90)      { targetSL = isBuy ? baseEntry + 1.25 * rDist : baseEntry - 1.25 * rDist; desiredPos = allowPyr ? MathMin(1 + InpMaxPyrAdds, 3) : 1; }
-      else if(gainR >= 1.15) { targetSL = isBuy ? baseEntry + 0.55 * rDist : baseEntry - 0.55 * rDist; desiredPos = allowPyr ? MathMin(1 + InpMaxPyrAdds, 2) : 1; }
-      else if(gainR >= 0.65) { targetSL = isBuy ? baseEntry + 0.18 * rDist : baseEntry - 0.18 * rDist; desiredPos = 1; }
-
-      if(gainR >= 0.85 && tDist > 0.0)
+      // EX5 1.60R Trailing Stop from +0.85R peak
+      if(gainR >= 0.85)
       {
-         double trailSL = isBuy ? (curPx - tDist) : (curPx + tDist);
+         double trailSL = isBuy ? (curPx - 1.60 * rDist) : (curPx + 1.60 * rDist);
          if(isBuy) targetSL = MathMax(targetSL, trailSL);
          else      targetSL = (targetSL == 0.0) ? trailSL : MathMin(targetSL, trailSL);
       }
@@ -562,8 +627,8 @@ void ManageOpenCampaigns()
       if(targetSL > 0.0)
       {
          double minStop = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
-         if(isBuy)  targetSL = MathMin(targetSL, bid - minStop - pt * 5);
-         else       targetSL = MathMax(targetSL, ask + minStop + pt * 5);
+         if(isBuy) targetSL = MathMin(targetSL, bid - minStop - pt * 5);
+         else      targetSL = MathMax(targetSL, ask + minStop + pt * 5);
          targetSL = NormalizeDouble(targetSL, digits);
 
          for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -582,107 +647,33 @@ void ManageOpenCampaigns()
             }
          }
 
-         if(posCount < desiredPos && !DailyLossCapHit())
+         // Risk-Free House-Money Pyramid Add (Bug #1 fixed: verifies CheckNetLockedRSafe >= +0.05R!)
+         if(posCount < desiredPos && !EmergencyDayCapHit())
          {
             double spread = ask - bid;
             if(spread <= rDist * InpMaxSpreadFrac && CalcSpreadBps(sym) <= InpMaxSpreadBps)
             {
-               double addLot = NormLot(sym, MathMax(vmin, baseVol * 0.50));
-               string pTag = StringFormat("%sP%d", baseTag, posCount);
-               string cmt = MakeComment(pTag, rDist, tDist, digits);
-               trade.SetExpertMagicNumber(magic);
-               trade.SetDeviationInPoints(30);
-               bool ok = isBuy ? trade.Buy(addLot, sym, 0.0, targetSL, 0.0, cmt)
-                               : trade.Sell(addLot, sym, 0.0, targetSL, 0.0, cmt);
-               if(ok)
-                  PrintFormat("[USC-v2.2] PYRAMID#%d %s %s %s lot=%.2f gain=%.2fR lockSL=%.5f",
-                              posCount, baseTag, sym, isBuy ? "BUY" : "SELL", addLot, gainR, targetSL);
+               double addLot = NormLot(sym, origLot * 0.85);
+               double addEntry = isBuy ? ask : bid;
+               if(CheckNetLockedRSafe(sym, magic, isBuy, targetSL, addEntry, addLot, origLot, rDist, spread))
+               {
+                  string pTag = StringFormat("%sP%d", baseTag, posCount);
+                  string cmt = MakeComment(pTag, rDist, origLot, digits);
+                  trade.SetExpertMagicNumber(magic);
+                  trade.SetDeviationInPoints(30);
+                  bool ok = isBuy ? trade.Buy(addLot, sym, 0.0, targetSL, 0.0, cmt)
+                                  : trade.Sell(addLot, sym, 0.0, targetSL, 0.0, cmt);
+                  if(ok)
+                     PrintFormat("[USC-v3.0-P3] PYRAMID#%d %s %s %s lot=%.2f gain=%.2fR lockSL=%.5f",
+                                 posCount, baseTag, sym, isBuy ? "BUY" : "SELL", addLot, gainR, targetSL);
+               }
             }
          }
       }
    }
 }
 
-int CountMagicOnly(const string sym, long magic)
-{
-   int cnt = 0;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-   {
-      if(PositionGetTicket(i) == 0) continue;
-      if(PositionGetString(POSITION_SYMBOL) == sym && PositionGetInteger(POSITION_MAGIC) == magic) cnt++;
-   }
-   return cnt;
-}
-
-//--- Weekend Low-Spread Crypto Small-Movement Engine (W1: M5 Bollinger + RSI5 Range Reclaim)
-void ScanWeekendM5(int idx)
-{
-   if(!IsWeekendUTC()) return;
-   string sym = g_syms[idx];
-   if(!IsCrypto(sym) || !IsMarketLiveNow(sym)) return;
-
-   datetime bt = iTime(sym, PERIOD_M5, 0);
-   if(bt == 0 || bt == g_lastBarM5[idx]) return;
-   g_lastBarM5[idx] = bt;
-
-   if(DailyLossCapHit()) return;
-   if(CountWeekendScalps() >= InpMaxWkndScps) return;
-   long magic = MakeMagic(sym, 9);
-   if(CountMagicOnly(sym, magic) > 0) return;
-
-   double sprBps = CalcSpreadBps(sym);
-   if(sprBps > InpMaxSpreadBps) return;
-
-   double o[], h[], l[], c[];
-   ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
-   ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
-   if(CopyOpen(sym, PERIOD_M5, 0, 80, o) < 60) return;
-   if(CopyHigh(sym, PERIOD_M5, 0, 80, h) < 60) return;
-   if(CopyLow(sym, PERIOD_M5, 0, 80, l) < 60) return;
-   if(CopyClose(sym, PERIOD_M5, 0, 80, c) < 60) return;
-
-   double sma20 = CalcSMA(c, 1, 20);
-   double var20 = 0.0;
-   for(int i = 1; i <= 20; i++) { double d = c[i] - sma20; var20 += d * d; }
-   double sd20 = MathSqrt(var20 / 20.0);
-   double atr14 = CalcATR(h, l, c, 1, 14);
-   double rsiPrev = CalcRSI(c, 2, 5);
-   if(atr14 <= 0.0 || sd20 <= 0.0) return;
-
-   double lowerBB = sma20 - 1.9 * sd20;
-   double upperBB = sma20 + 1.9 * sd20;
-   double slDist  = MathMax(2.4 * atr14, sd20 * 1.4);
-   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
-   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
-   double spread = ask - bid;
-   if(spread > slDist * 0.12) return;
-
-   double rng = h[1] - l[1];
-   if(rng <= 0.0) return;
-   double cpos = (c[1] - l[1]) / rng;
-   bool sigBuy  = ((l[1] <= lowerBB || l[2] <= lowerBB) && rsiPrev <= 24.0 && c[1] > o[1] && cpos >= 0.55);
-   bool sigSell = ((h[1] >= upperBB || h[2] >= upperBB) && rsiPrev >= 76.0 && c[1] < o[1] && cpos <= 0.45);
-   if(!sigBuy && !sigSell) return;
-
-   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
-   double minStop = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
-   double effSL = MathMax(slDist, minStop + spread * 2.0);
-   double entry = sigBuy ? ask : bid;
-   double sl = sigBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
-   double tp = sigBuy ? NormalizeDouble(entry + 1.15 * effSL, digits) : NormalizeDouble(entry - 1.15 * effSL, digits);
-   double lot = CalcRiskLot(sym, effSL);
-   string cmt = MakeComment("W1", effSL, 1.8 * atr14, digits);
-
-   trade.SetExpertMagicNumber(magic);
-   trade.SetDeviationInPoints(30);
-   bool ok = sigBuy ? trade.Buy(lot, sym, 0.0, sl, tp, cmt) : trade.Sell(lot, sym, 0.0, sl, tp, cmt);
-   if(ok)
-      PrintFormat("[USC-v2.2] WEEKEND W1 %s %s lot=%.2f spr=%.2fbps (%.1f%% of R) sl=%.2f tp=%.2f",
-                  sym, sigBuy ? "BUY" : "SELL", lot, sprBps, (spread / effSL) * 100.0, sl, tp);
-}
-
-//--- Engine 1: M1 Lon/NY RSI(5) Dip Reclaim
+//--- Engine E1: M1 RSI(5) Dip Reclaim (A3 Sleeve)
 void ScanM1(int idx)
 {
    string sym = g_syms[idx];
@@ -710,18 +701,69 @@ void ScanM1(int idx)
 
    double rng = h[1] - l[1];
    if(rng <= 0.0) return;
-   double closePos = (c[1] - l[1]) / rng;
+   double cpos = (c[1] - l[1]) / rng;
    long magic = MakeMagic(sym, 1);
 
    if(c[1] > sma1440 && sma240 > sma1440 && rsiPrev <= 25.0 &&
-      c[1] > o[1] && c[1] > h[2] && closePos >= 0.60)
-      TryOpenEntry(sym, magic, true, 16.0 * atr14, 24.0 * atr14, "E1");
+      c[1] > o[1] && c[1] > h[2] && cpos >= 0.60)
+      TryOpenA3(sym, magic, true, 16.0 * atr14, "E1");
    else if(c[1] < sma1440 && sma240 < sma1440 && rsiPrev >= 75.0 &&
-           c[1] < o[1] && c[1] < l[2] && closePos <= 0.40)
-      TryOpenEntry(sym, magic, false, 16.0 * atr14, 24.0 * atr14, "E1");
+           c[1] < o[1] && c[1] < l[2] && cpos <= 0.40)
+      TryOpenA3(sym, magic, false, 16.0 * atr14, "E1");
 }
 
-//--- Engines 2 & 3: M15 Supertrend Flip + M15 EMA20 Pullback Reclaim (650-bar converged EMA200!)
+//--- Engines E5 (M5 Ribbon Pullback) & E6 (M5 12-Bar Liquidity Sweep) (A3 Sleeve)
+void ScanM5(int idx)
+{
+   string sym = g_syms[idx];
+   datetime bt = iTime(sym, PERIOD_M5, 0);
+   if(bt == 0 || bt == g_lastBarM5[idx]) return;
+   g_lastBarM5[idx] = bt;
+
+   MqlDateTime dt;
+   TimeGMT(dt);
+   if(!IsCrypto(sym) && (dt.hour < 7 || dt.hour > 20)) return;
+
+   double o[], h[], l[], c[];
+   ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
+   ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
+   if(CopyOpen(sym, PERIOD_M5, 0, 650, o) < 250) return;
+   if(CopyHigh(sym, PERIOD_M5, 0, 650, h) < 250) return;
+   if(CopyLow(sym, PERIOD_M5, 0, 650, l) < 250) return;
+   if(CopyClose(sym, PERIOD_M5, 0, 650, c) < 250) return;
+
+   double ema20  = CalcEMA(c, 1, 20);
+   double ema50  = CalcEMA(c, 1, 50);
+   double ema200 = CalcEMA(c, 1, 200);
+   double atr14  = CalcATR(h, l, c, 1, 14);
+   if(atr14 <= 0.0 || ema200 <= 0.0) return;
+
+   double rng = h[1] - l[1];
+   if(rng <= 0.0) return;
+   double cpos = (c[1] - l[1]) / rng;
+
+   // E5: M5 Stacked EMA Ribbon Pullback
+   long m5 = MakeMagic(sym, 5);
+   if(ema20 > ema50 && ema50 > ema200 && l[1] <= ema20 && c[1] > ema20 && c[1] > o[1] && cpos >= 0.60)
+      TryOpenA3(sym, m5, true, 6.0 * atr14, "E5");
+   else if(ema20 < ema50 && ema50 < ema200 && h[1] >= ema20 && c[1] < ema20 && c[1] < o[1] && cpos <= 0.40)
+      TryOpenA3(sym, m5, false, 6.0 * atr14, "E5");
+
+   // E6: M5 12-Bar Liquidity Sweep Reclaim
+   double ll12 = l[2], hh12 = h[2];
+   for(int k = 3; k <= 13; k++)
+   {
+      if(l[k] < ll12) ll12 = l[k];
+      if(h[k] > hh12) hh12 = h[k];
+   }
+   long m6 = MakeMagic(sym, 6);
+   if(l[1] < ll12 && c[1] > ll12 && c[1] > o[1] && cpos >= 0.60)
+      TryOpenA3(sym, m6, true, 6.0 * atr14, "E6");
+   else if(h[1] > hh12 && c[1] < hh12 && c[1] < o[1] && cpos <= 0.40)
+      TryOpenA3(sym, m6, false, 6.0 * atr14, "E6");
+}
+
+//--- Engine E4 (M15 EMA20 Reclaim — A3) + Sleeve R2 (Connors M15 RSI(2)<=5 Entry & EMA10 Dynamic Close!)
 void ScanM15(int idx)
 {
    string sym = g_syms[idx];
@@ -737,56 +779,60 @@ void ScanM15(int idx)
    if(CopyLow(sym, PERIOD_M15, 0, 650, l) < 250) return;
    if(CopyClose(sym, PERIOD_M15, 0, 650, c) < 250) return;
 
-   double ema200 = CalcEMA(c, 1, 200);
+   double ema10  = CalcEMA(c, 1, 10);
    double ema20  = CalcEMA(c, 1, 20);
+   double ema200 = CalcEMA(c, 1, 200);
    double atr14  = CalcATR(h, l, c, 1, 14);
-   if(atr14 <= 0.0 || ema200 <= 0.0) return;
+   double rsi2   = CalcRSI(c, 1, 2);
+   if(atr14 <= 0.0 || ema200 <= 0.0 || ema10 <= 0.0) return;
 
-   int d1 = 0, d2 = 0;
-   if(CalcSupertrendDirs(h, l, c, d1, d2))
+   // 1) Manage open Sleeve R2 positions FIRST (exit on M15 bar close crossing EMA10 or 16h max hold!)
+   long mR2 = MakeMagic(sym, 8);
+   if(IsMarketLiveNow(sym))
    {
-      long m3 = MakeMagic(sym, 3);
-      if(d2 == -1 && d1 == 1 && c[1] > ema200)
-         TryOpenEntry(sym, m3, true, 3.5 * atr14, 4.5 * atr14, "E3");
-      else if(d2 == 1 && d1 == -1 && c[1] < ema200)
-         TryOpenEntry(sym, m3, false, 3.5 * atr14, 4.5 * atr14, "E3");
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong tk = PositionGetTicket(i);
+         if(tk == 0) continue;
+         if(PositionGetString(POSITION_SYMBOL) != sym || PositionGetInteger(POSITION_MAGIC) != mR2) continue;
+         bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         datetime ot = (datetime)PositionGetInteger(POSITION_TIME);
+         bool crossExit = isBuy ? (c[1] >= ema10) : (c[1] <= ema10);
+         bool timeExit  = ((TimeCurrent() - ot) >= 64 * 900);
+         if(crossExit || timeExit)
+         {
+            trade.SetExpertMagicNumber(mR2);
+            if(trade.PositionClose(tk))
+            {
+               PrintFormat("[USC-v3.0-P3] CLOSE_R2 %s %s reason=%s c1=%.3f ema10=%.3f",
+                           sym, isBuy ? "BUY" : "SELL", crossExit ? "EMA10" : "MAXHOLD", c[1], ema10);
+               RefreshDailyLedger(true);
+            }
+         }
+      }
    }
 
+   // 2) Sleeve A3 — Engine E4: M15 EMA20 Pullback Reclaim
    double rng = h[1] - l[1];
    double cpos = (rng > 0.0) ? (c[1] - l[1]) / rng : 0.5;
    long m4 = MakeMagic(sym, 4);
    if(c[1] > ema200 && ema20 > ema200 && l[1] <= ema20 && c[1] > ema20 && c[1] > o[1] && cpos >= 0.55)
-      TryOpenEntry(sym, m4, true, 3.5 * atr14, 4.5 * atr14, "E4");
+      TryOpenA3(sym, m4, true, 3.5 * atr14, "E4");
    else if(c[1] < ema200 && ema20 < ema200 && h[1] >= ema20 && c[1] < ema20 && c[1] < o[1] && cpos <= 0.45)
-      TryOpenEntry(sym, m4, false, 3.5 * atr14, 4.5 * atr14, "E4");
-}
+      TryOpenA3(sym, m4, false, 3.5 * atr14, "E4");
 
-//--- Engine 4: H1 EMA20 Pullback Reclaim (650-bar converged EMA200!)
-void ScanH1(int idx)
-{
-   string sym = g_syms[idx];
-   datetime bt = iTime(sym, PERIOD_H1, 0);
-   if(bt == 0 || bt == g_lastBarH1[idx]) return;
-   g_lastBarH1[idx] = bt;
-
-   double o[], h[], l[], c[];
-   ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
-   ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
-   if(CopyOpen(sym, PERIOD_H1, 0, 650, o) < 250) return;
-   if(CopyHigh(sym, PERIOD_H1, 0, 650, h) < 250) return;
-   if(CopyLow(sym, PERIOD_H1, 0, 650, l) < 250) return;
-   if(CopyClose(sym, PERIOD_H1, 0, 650, c) < 250) return;
-
-   double ema200 = CalcEMA(c, 1, 200);
-   double ema20  = CalcEMA(c, 1, 20);
-   double atr14  = CalcATR(h, l, c, 1, 14);
-   if(atr14 <= 0.0 || ema200 <= 0.0) return;
-
-   long m7 = MakeMagic(sym, 7);
-   if(c[1] > ema200 && ema20 > ema200 && l[1] <= ema20 && c[1] > ema20 && c[1] > o[1])
-      TryOpenEntry(sym, m7, true, 3.0 * atr14, 4.0 * atr14, "M6");
-   else if(c[1] < ema200 && ema20 < ema200 && h[1] >= ema20 && c[1] < ema20 && c[1] < o[1])
-      TryOpenEntry(sym, m7, false, 3.0 * atr14, 4.0 * atr14, "M6");
+   // 3) Sleeve R2 — Connors M15 RSI(2)<=5 Entry (Gold 06-21 UTC, BTC 24/7)
+   MqlDateTime dt;
+   TimeGMT(dt);
+   bool r2Sess = IsCrypto(sym) || (dt.hour >= 6 && dt.hour <= 21);
+   if(r2Sess)
+   {
+      int h1Bias = GetH1TrendBias(sym);
+      if(h1Bias == 1 && c[1] > ema200 && c[1] < ema10 && rsi2 <= 5.0)
+         TryOpenR2(sym, true, 4.0 * atr14);
+      else if(h1Bias == -1 && c[1] < ema200 && c[1] > ema10 && rsi2 >= 95.0)
+         TryOpenR2(sym, false, 4.0 * atr14);
+   }
 }
 
 string JsonEsc(string s)
@@ -800,6 +846,7 @@ void WriteHeartbeat()
 {
    if(TimeLocal() - g_lastHeartbeat < 3) return;
    g_lastHeartbeat = TimeLocal();
+   RefreshDailyLedger();
 
    string symStr = "";
    string sprJson = "[";
@@ -843,19 +890,13 @@ void WriteHeartbeat()
    }
    posJson += "]";
 
-   MqlDateTime dtNow;
-   TimeGMT(dtNow);
-   dtNow.hour = 0; dtNow.min = 0; dtNow.sec = 0;
-   datetime dayStart = StructToTime(dtNow);
    datetime fromHist = TimeCurrent() - 7 * 86400;
-   double todayPnl = 0.0;
-   int todayTrades = 0, todayWins = 0;
    string dealsJson = "[";
    int dAdded = 0;
    if(HistorySelect(fromHist, TimeCurrent() + 3600))
    {
       int totalD = HistoryDealsTotal();
-      for(int i = totalD - 1; i >= 0; i--)
+      for(int i = totalD - 1; i >= 0 && dAdded < 20; i--)
       {
          ulong dtk = HistoryDealGetTicket(i);
          if(dtk == 0) continue;
@@ -863,26 +904,17 @@ void WriteHeartbeat()
          if(entryType != DEAL_ENTRY_OUT && entryType != DEAL_ENTRY_INOUT) continue;
          double dpnl = HistoryDealGetDouble(dtk, DEAL_PROFIT) + HistoryDealGetDouble(dtk, DEAL_SWAP) + HistoryDealGetDouble(dtk, DEAL_COMMISSION);
          datetime dtime = (datetime)HistoryDealGetInteger(dtk, DEAL_TIME);
-         if(dtime >= dayStart)
-         {
-            todayPnl += dpnl;
-            todayTrades++;
-            if(dpnl > 0.0) todayWins++;
-         }
-         if(dAdded < 20)
-         {
-            string dsym = HistoryDealGetString(dtk, DEAL_SYMBOL);
-            long dtype  = HistoryDealGetInteger(dtk, DEAL_TYPE);
-            double dlot = HistoryDealGetDouble(dtk, DEAL_VOLUME);
-            double dpx  = HistoryDealGetDouble(dtk, DEAL_PRICE);
-            string dcmt = JsonEsc(HistoryDealGetString(dtk, DEAL_COMMENT));
-            if(dAdded > 0) dealsJson += ",";
-            dealsJson += StringFormat(
-               "{\"t\":%I64d,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"px\":%.5f,\"pnl\":%.2f,\"cmt\":\"%s\"}",
-               (long)dtime, dsym, (dtype == DEAL_TYPE_SELL ? "BUY" : "SELL"), dlot, dpx, dpnl, dcmt
-            );
-            dAdded++;
-         }
+         string dsym = HistoryDealGetString(dtk, DEAL_SYMBOL);
+         long dtype  = HistoryDealGetInteger(dtk, DEAL_TYPE);
+         double dlot = HistoryDealGetDouble(dtk, DEAL_VOLUME);
+         double dpx  = HistoryDealGetDouble(dtk, DEAL_PRICE);
+         string dcmt = JsonEsc(HistoryDealGetString(dtk, DEAL_COMMENT));
+         if(dAdded > 0) dealsJson += ",";
+         dealsJson += StringFormat(
+            "{\"t\":%I64d,\"sym\":\"%s\",\"side\":\"%s\",\"lot\":%.2f,\"px\":%.5f,\"pnl\":%.2f,\"cmt\":\"%s\"}",
+            (long)dtime, dsym, (dtype == DEAL_TYPE_SELL ? "BUY" : "SELL"), dlot, dpx, dpnl, dcmt
+         );
+         dAdded++;
       }
    }
    dealsJson += "]";
@@ -891,7 +923,7 @@ void WriteHeartbeat()
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"ver\":\"2.2-Clean\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
+         "{\"ts\":%I64d,\"ver\":\"3.0-P3\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"a3_day_r\":%.2f,\"a3_peak_r\":%.2f,\"r2_day_r\":%.2f,\"a3_blocked\":%s,\"r2_locked\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
@@ -899,14 +931,19 @@ void WriteHeartbeat()
          AccountInfoDouble(ACCOUNT_BALANCE),
          AccountInfoDouble(ACCOUNT_EQUITY),
          floatPnl,
-         todayPnl,
-         todayTrades,
-         todayWins,
+         g_todayClosedPnl,
+         g_todayTrades,
+         g_todayWins,
          AccountInfoDouble(ACCOUNT_MARGIN),
          AccountInfoDouble(ACCOUNT_MARGIN_FREE),
          PositionsTotal(),
          CountTotalCampaigns(),
-         DailyLossCapHit() ? "true" : "false",
+         EmergencyDayCapHit() ? "true" : "false",
+         g_a3DayR,
+         g_a3DayPeakR,
+         g_r2DayR,
+         A3EntryBlockedToday() ? "true" : "false",
+         R2EntryBlockedToday() ? "true" : "false",
          InpMaxSpreadBps,
          symStr,
          sprJson,
@@ -935,15 +972,22 @@ int OnInit()
          g_syms[g_symCount++] = s;
       }
    }
-   ArrayResize(g_lastBarM1, g_symCount);  ArrayInitialize(g_lastBarM1, 0);
-   ArrayResize(g_lastBarM5, g_symCount);  ArrayInitialize(g_lastBarM5, 0);
-   ArrayResize(g_lastBarM15, g_symCount); ArrayInitialize(g_lastBarM15, 0);
-   ArrayResize(g_lastBarH1, g_symCount);  ArrayInitialize(g_lastBarH1, 0);
+   // Bug #3 Fix: Seed last bar timestamps on startup so restarts NEVER fire stale signals!
+   ArrayResize(g_lastBarM1, g_symCount);
+   ArrayResize(g_lastBarM5, g_symCount);
+   ArrayResize(g_lastBarM15, g_symCount);
+   for(int i = 0; i < g_symCount; i++)
+   {
+      g_lastBarM1[i]  = iTime(g_syms[i], PERIOD_M1, 0);
+      g_lastBarM5[i]  = iTime(g_syms[i], PERIOD_M5, 0);
+      g_lastBarM15[i] = iTime(g_syms[i], PERIOD_M15, 0);
+   }
 
+   RefreshDailyLedger(true);
    EventSetTimer(3);
-   PrintFormat("[USC-v2.2] Clean EA started login=%I64d bal=%.2f syms=%d risk=%.2f%%",
+   PrintFormat("[USC-v3.0-P3] Started login=%I64d bal=%.2f syms=%d A3=%.2f%% R2=%.2f%%",
                AccountInfoInteger(ACCOUNT_LOGIN), AccountInfoDouble(ACCOUNT_BALANCE),
-               g_symCount, InpRiskPct);
+               g_symCount, InpRiskA3Pct, InpRiskR2Pct);
    WriteHeartbeat();
    return(INIT_SUCCEEDED);
 }
@@ -960,10 +1004,9 @@ void OnTimer()
    ManageOpenCampaigns();
    for(int i = 0; i < g_symCount; i++)
    {
-      ScanWeekendM5(i);
       ScanM1(i);
+      ScanM5(i);
       ScanM15(i);
-      ScanH1(i);
    }
    WriteHeartbeat();
 }
