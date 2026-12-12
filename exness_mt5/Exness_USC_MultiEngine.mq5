@@ -461,12 +461,13 @@ void ManageOpenCampaigns()
          }
       }
 
-      // Guaranteed-green SL ladder + house-money pyramid adds
+      // Guaranteed-green SL ladder + house-money pyramid adds (W1 mean-reversion skips pyramid adds)
       double targetSL = 0.0;
       int desiredPos = 1;
+      bool allowPyr = (baseTag != "W1");
 
-      if(gainR >= 1.90)      { targetSL = isBuy ? baseEntry + 1.25 * rDist : baseEntry - 1.25 * rDist; desiredPos = MathMin(1 + InpMaxPyrAdds, 3); }
-      else if(gainR >= 1.15) { targetSL = isBuy ? baseEntry + 0.55 * rDist : baseEntry - 0.55 * rDist; desiredPos = MathMin(1 + InpMaxPyrAdds, 2); }
+      if(gainR >= 1.90)      { targetSL = isBuy ? baseEntry + 1.25 * rDist : baseEntry - 1.25 * rDist; desiredPos = allowPyr ? MathMin(1 + InpMaxPyrAdds, 3) : 1; }
+      else if(gainR >= 1.15) { targetSL = isBuy ? baseEntry + 0.55 * rDist : baseEntry - 0.55 * rDist; desiredPos = allowPyr ? MathMin(1 + InpMaxPyrAdds, 2) : 1; }
       else if(gainR >= 0.65) { targetSL = isBuy ? baseEntry + 0.18 * rDist : baseEntry - 0.18 * rDist; desiredPos = 1; }
 
       if(gainR >= 0.85 && tDist > 0.0)
@@ -489,12 +490,13 @@ void ManageOpenCampaigns()
             if(tk == 0) continue;
             if(PositionGetString(POSITION_SYMBOL) != sym || PositionGetInteger(POSITION_MAGIC) != magic) continue;
             double curSL = PositionGetDouble(POSITION_SL);
+            double curTP = PositionGetDouble(POSITION_TP);
             bool improve = isBuy ? (curSL == 0.0 || targetSL > curSL + pt * 3)
                                  : (curSL == 0.0 || targetSL < curSL - pt * 3);
             if(improve)
             {
                trade.SetExpertMagicNumber(magic);
-               trade.PositionModify(tk, targetSL, 0.0);
+               trade.PositionModify(tk, targetSL, curTP);
             }
          }
 
