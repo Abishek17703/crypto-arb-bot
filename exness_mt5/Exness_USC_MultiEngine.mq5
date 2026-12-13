@@ -11,10 +11,12 @@
 //|    seeded startup bar times, position-ID win count, CENT2 only)  |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.10"
+#property version   "3.20"
 
 #include <Trade\Trade.mqh>
 
+input bool   InpTradingEnabled    = false;  // MASTER KILL SWITCH: false = ZERO new entries / pyramids
+input bool   InpFlattenAllAndHalt = true;   // Close ALL open positions & pending orders as soon as market opens
 input double InpRiskA3Pct         = 0.15;   // Sleeve A3 base risk (% equity per trade)
 input double InpRiskR2Pct         = 0.45;   // Sleeve R2 risk (% equity, exact 3x P3 ratio)
 input double InpRiskB1Pct         = 0.75;   // Sleeve B1 (BTC H1 24h Breakout EX5, 69.9% blind WR, PF 1.37)
@@ -1006,7 +1008,7 @@ void WriteHeartbeat()
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"ver\":\"3.1-P3B\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"a3_day_r\":%.2f,\"a3_peak_r\":%.2f,\"r2_day_r\":%.2f,\"a3_blocked\":%s,\"r2_locked\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
+         "{\"ts\":%I64d,\"ver\":\"3.2-HALT-FLATTEN\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"a3_day_r\":%.2f,\"a3_peak_r\":%.2f,\"r2_day_r\":%.2f,\"a3_blocked\":%s,\"r2_locked\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
@@ -1107,10 +1109,46 @@ void CleanupLegacyLosers()
    }
 }
 
+//--- Master Flatten-All & Cancel-Pending routine (closes every open trade as soon as its market is live)
+void FlattenAllPositions()
+{
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong otk = OrderGetTicket(i);
+      if(otk > 0) trade.OrderDelete(otk);
+   }
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0) continue;
+      string sym = PositionGetString(POSITION_SYMBOL);
+      SymbolSelect(sym, true);
+      if(!IsMarketLiveNow(sym)) continue;
+      trade.SetExpertMagicNumber(PositionGetInteger(POSITION_MAGIC));
+      trade.SetDeviationInPoints(50);
+      if(trade.PositionClose(tk))
+      {
+         PrintFormat("[USC-v3.2-HALT] FLATTEN_ALL closed %s tk=%I64u", sym, tk);
+         RefreshDailyLedger(true);
+      }
+   }
+}
+
 void OnTimer()
 {
    if(!TerminalInfoInteger(TERMINAL_CONNECTED) || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))
       return;
+   if(InpFlattenAllAndHalt)
+   {
+      FlattenAllPositions();
+      WriteHeartbeat();
+      return;
+   }
+   if(!InpTradingEnabled)
+   {
+      WriteHeartbeat();
+      return;
+   }
    CleanupLegacyLosers();
    ManageOpenCampaigns();
    for(int i = 0; i < g_symCount; i++)
