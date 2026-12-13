@@ -11,14 +11,15 @@
 //|    seeded startup bar times, position-ID win count, CENT2 only)  |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "3.00"
+#property version   "3.10"
 
 #include <Trade\Trade.mqh>
 
 input double InpRiskA3Pct         = 0.15;   // Sleeve A3 base risk (% equity per trade)
 input double InpRiskR2Pct         = 0.45;   // Sleeve R2 risk (% equity, exact 3x P3 ratio)
+input double InpRiskB1Pct         = 0.75;   // Sleeve B1 (BTC H1 24h Breakout EX5, 69.9% blind WR, PF 1.37)
 input double InpMinLot            = 0.01;   // Minimum lot floor
-input double InpMaxLot            = 0.15;   // Safety max lot cap during live proving
+input double InpMaxLot            = 0.25;   // Safety max lot cap during live proving
 input int    InpMaxPyrAdds        = 3;      // EX5 3-step house-money pyramid adds
 input double InpMaxSpreadFrac     = 0.10;   // Strict spread guard (<= 10% of SL distance)
 input double InpMaxSpreadBps      = 6.0;    // Hard spread cap (<= 6.0 bps)
@@ -39,6 +40,7 @@ int      g_symCount = 0;
 datetime g_lastBarM1[];
 datetime g_lastBarM5[];
 datetime g_lastBarM15[];
+datetime g_lastBarH1[];
 datetime g_lastHeartbeat   = 0;
 datetime g_lastLedgerTs    = 0;
 
@@ -836,6 +838,86 @@ void ScanM15(int idx)
    }
 }
 
+//--- Sleeve B1: BTC-Only H1 24-Bar Breakout when classic H1 bias == 0 (7yr +63.7R, Blind 69.9% WR, PF 1.37, DD -12.1R!)
+void TryOpenB1(const string sym, bool isBuy, double slDist, double sigClose)
+{
+   if(EmergencyDayCapHit()) return;
+   if(!IsCrypto(sym) || !IsMarketLiveNow(sym)) return;
+   long magic = MakeMagic(sym, 7);
+   if(CountMagicPos(sym, magic) > 0) return;
+   if(slDist <= 0.0) return;
+
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   if(bid <= 0.0 || ask <= 0.0) return;
+   double spread = ask - bid;
+   double sprBps = CalcSpreadBps(sym);
+   if(sprBps > InpMaxSpreadBps) return;
+   if(spread > slDist * InpMaxSpreadFrac) return;
+
+   // Never chase if price already ran > 0.40R away from the breakout bar close!
+   double entry = isBuy ? ask : bid;
+   double driftR = isBuy ? ((entry - sigClose) / slDist) : ((sigClose - entry) / slDist);
+   if(driftR > 0.40 || driftR < -0.50) return;
+
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double minStop = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
+   double effSL = MathMax(slDist, minStop + spread * 2.0);
+
+   double sl = isBuy ? NormalizeDouble(entry - effSL, digits) : NormalizeDouble(entry + effSL, digits);
+   double lot = CalcRiskLotPct(sym, effSL, InpRiskB1Pct);
+   string cmt = MakeComment("B1", effSL, lot, digits);
+
+   trade.SetExpertMagicNumber(magic);
+   trade.SetDeviationInPoints(30);
+   bool ok = isBuy ? trade.Buy(lot, sym, 0.0, sl, 0.0, cmt) : trade.Sell(lot, sym, 0.0, sl, 0.0, cmt);
+   if(ok)
+      PrintFormat("[USC-v3.1-P3B] OPEN_B1 %s %s lot=%.2f entry=%.2f sl=%.2f drift=%.2fR spr=%.2fbps",
+                  sym, isBuy ? "BUY" : "SELL", lot, entry, sl, driftR, sprBps);
+   else
+      PrintFormat("[USC-v3.1-P3B] OPEN_B1_ERR %s ret=%d", sym, trade.ResultRetcode());
+}
+
+void ScanH1Breakout(int idx)
+{
+   string sym = g_syms[idx];
+   if(!IsCrypto(sym)) return; // Verified positive ONLY on BTCUSDc (never run on XAUUSDc!)
+   datetime bt = iTime(sym, PERIOD_H1, 0);
+   if(bt == 0 || bt == g_lastBarH1[idx]) return;
+   g_lastBarH1[idx] = bt;
+
+   double o[], h[], l[], c[];
+   ArraySetAsSeries(o, true); ArraySetAsSeries(h, true);
+   ArraySetAsSeries(l, true); ArraySetAsSeries(c, true);
+   if(CopyOpen(sym, PERIOD_H1, 0, 650, o) < 250) return;
+   if(CopyHigh(sym, PERIOD_H1, 0, 650, h) < 250) return;
+   if(CopyLow(sym, PERIOD_H1, 0, 650, l) < 250) return;
+   if(CopyClose(sym, PERIOD_H1, 0, 650, c) < 250) return;
+
+   double ema50  = CalcEMA(c, 1, 50);
+   double ema200 = CalcEMA(c, 1, 200);
+   double atr14  = CalcATR(h, l, c, 1, 14);
+   if(atr14 <= 0.0 || ema200 <= 0.0) return;
+
+   // Only fires when classic H1 trend bias == 0 (zero overlap with A3/R2!)
+   int classicBias = 0;
+   if(c[1] > ema50 && ema50 > ema200) classicBias = 1;
+   else if(c[1] < ema50 && ema50 < ema200) classicBias = -1;
+   if(classicBias != 0) return;
+
+   double hh24 = h[2], ll24 = l[2];
+   for(int k = 3; k <= 25; k++)
+   {
+      if(h[k] > hh24) hh24 = h[k];
+      if(l[k] < ll24) ll24 = l[k];
+   }
+   if(c[1] > ema50 && c[1] > hh24 && c[1] > o[1])
+      TryOpenB1(sym, true, 3.0 * atr14, c[1]);
+   else if(c[1] < ema50 && c[1] < ll24 && c[1] < o[1])
+      TryOpenB1(sym, false, 3.0 * atr14, c[1]);
+}
+
 string JsonEsc(string s)
 {
    StringReplace(s, "\\", "\\\\");
@@ -924,7 +1006,7 @@ void WriteHeartbeat()
    if(h != INVALID_HANDLE)
    {
       string json = StringFormat(
-         "{\"ts\":%I64d,\"ver\":\"3.0-P3\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"a3_day_r\":%.2f,\"a3_peak_r\":%.2f,\"r2_day_r\":%.2f,\"a3_blocked\":%s,\"r2_locked\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
+         "{\"ts\":%I64d,\"ver\":\"3.1-P3B\",\"login\":%I64d,\"server\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,\"floating_pnl\":%.2f,\"today_pnl\":%.2f,\"today_trades\":%d,\"today_wins\":%d,\"margin\":%.2f,\"free_margin\":%.2f,\"open_positions\":%d,\"campaigns\":%d,\"daily_cap_hit\":%s,\"a3_day_r\":%.2f,\"a3_peak_r\":%.2f,\"r2_day_r\":%.2f,\"a3_blocked\":%s,\"r2_locked\":%s,\"max_spr_bps\":%.1f,\"symbols\":\"%s\",\"spreads\":%s,\"positions\":%s,\"closed\":%s}\n",
          (long)TimeGMT(),
          AccountInfoInteger(ACCOUNT_LOGIN),
          AccountInfoString(ACCOUNT_SERVER),
@@ -977,18 +1059,20 @@ int OnInit()
    ArrayResize(g_lastBarM1, g_symCount);
    ArrayResize(g_lastBarM5, g_symCount);
    ArrayResize(g_lastBarM15, g_symCount);
+   ArrayResize(g_lastBarH1, g_symCount);
    for(int i = 0; i < g_symCount; i++)
    {
       g_lastBarM1[i]  = iTime(g_syms[i], PERIOD_M1, 0);
       g_lastBarM5[i]  = iTime(g_syms[i], PERIOD_M5, 0);
       g_lastBarM15[i] = iTime(g_syms[i], PERIOD_M15, 0);
+      g_lastBarH1[i]  = 0; // Safe drift-guarded (<=0.40R) check on latest closed H1 breakout bar
    }
 
    RefreshDailyLedger(true);
    EventSetTimer(3);
-   PrintFormat("[USC-v3.0-P3] Started login=%I64d bal=%.2f syms=%d A3=%.2f%% R2=%.2f%%",
+   PrintFormat("[USC-v3.1-P3B] Started login=%I64d bal=%.2f syms=%d A3=%.2f%% R2=%.2f%% B1=%.2f%%",
                AccountInfoInteger(ACCOUNT_LOGIN), AccountInfoDouble(ACCOUNT_BALANCE),
-               g_symCount, InpRiskA3Pct, InpRiskR2Pct);
+               g_symCount, InpRiskA3Pct, InpRiskR2Pct, InpRiskB1Pct);
    WriteHeartbeat();
    return(INIT_SUCCEEDED);
 }
@@ -1034,6 +1118,7 @@ void OnTimer()
       ScanM1(i);
       ScanM5(i);
       ScanM15(i);
+      ScanH1Breakout(i);
    }
    WriteHeartbeat();
 }
