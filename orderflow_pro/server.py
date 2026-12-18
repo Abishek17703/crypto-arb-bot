@@ -42,7 +42,7 @@ except Exception:
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "orderflow.db"
 INDEX_PATH = BASE_DIR / "index.html"
-RAM_WINDOW_MS = 45 * 60_000  # Keep hot 45m in RAM (<2ms scalp reads); older history loads cleanly from SQLite!
+RAM_WINDOW_MS = 210 * 60_000  # Keep full 3.5h (210x 1m bars) hot in RAM -> 0 SQLite hits on 1m chart loads (<25ms)!
 
 try:
     _LIBC = ctypes.CDLL("libc.so.6")
@@ -299,7 +299,7 @@ class RecorderState:
             ):
                 if bt in self.ram_book[sym]:
                     continue
-                rows = json.loads(zlib.decompress(blob).decode("utf-8"))
+                rows = _jloads(zlib.decompress(blob))
                 self.ram_book[sym][bt] = {pr: [bu, au, 1] for pr, bu, au in rows}
             for sym in SYMBOLS:
                 self.ram_big[sym] = conn.execute(
@@ -1989,7 +1989,7 @@ def build_heatmap_ram(sym: str, tf: str, from_ms: int, to_ms: int) -> dict:
                     ):
                         pt = (bt // tf_ms) * tf_ms
                         cmap = cols[pt]
-                        for pr, bu, au in json.loads(zlib.decompress(blob).decode("utf-8")):
+                        for pr, bu, au in _jloads(zlib.decompress(blob)):
                             if lo_p <= pr <= hi_p:
                                 acc = cmap[pr]
                                 acc[0] += bu
@@ -2080,7 +2080,7 @@ async def api_bundle(
     now = time.time()
     tf_ms = TF_MS[tf]
     bk = (sym, tf, step, from_ms // max(tf_ms, 300_000))
-    ttl = 10.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 2.5
+    ttl = 15.0 if tf in ("1h", "4h", "8h", "12h", "1d") else 6.0
     cached = BUNDLE_BYTES_CACHE.get(bk)
     if cached and (now - cached[0] < ttl):
         raw, gz = cached[1], cached[2]
@@ -3174,7 +3174,9 @@ async def ws_live(websocket: WebSocket, sym: str = Query("ETHUSDT")):
     if sym not in SYMBOLS:
         sym = "ETHUSDT"
     STATE.clients[sym].add(websocket)
-    # Zero-wait instant snapshot on connect so browser paints live book + Exness basis immediately!
+    # Rebuild immediately if dirty so initial depth frame is <300ms fresh (never stale idle snapshot!)
+    if sym in STATE.dirty_depth:
+        await asyncio.to_thread(STATE.rebuild_depth, sym)
     init_payload = _get_depth_ws_payload(sym)
     if init_payload:
         await STATE._safe_send(websocket, sym, init_payload)
