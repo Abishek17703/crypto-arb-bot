@@ -398,16 +398,18 @@ function applyBundlePayload(bd, sym, tf, bars, nowMs, resetPan) {
   scheduleRender();
 }
 
-// 1. ULTRA-FAST KLINES + SINGLE-TRIP /api/bundle ATOMIC SWAP
+// 1. ULTRA-FAST PARALLEL KLINES + /api/bundle ATOMIC SWAP (1 round trip instead of 2!)
 async function fetchKlines(gen, isSwitch = false) {
   const sym = S.sym, tf = S.tf;
   try {
-    let bnP = null;
-    try {
-      bnP = await jget(`${API_BASE}/api/klines?sym=${sym}&tf=${tf}&limit=200&src=perp`, {}, 6000);
-    } catch (_) {
-      bnP = await jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 5000);
-    }
+    const estFromMs = Date.now() - 210 * TF_MS[tf];
+    const estToMs = Date.now() + TF_MS[tf];
+    const step = ROW_STEP[sym][tf] || 1;
+    const klinesP = jget(`${API_BASE}/api/klines?sym=${sym}&tf=${tf}&limit=200&src=perp`, {}, 6000)
+      .catch(() => jget(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=200`, {}, 5000));
+    const bundleP = jget(`${API_BASE}/api/bundle?sym=${sym}&tf=${tf}&from_ms=${estFromMs}&to_ms=${estToMs}&step=${step}`, {}, 6000)
+      .catch(() => null);
+    const [bnP, bd] = await Promise.all([klinesP, bundleP]);
     if (gen !== S.reqGen || !Array.isArray(bnP) || !bnP.length) return;
     const nowMs = Date.now();
     const bars = bnP.map(x => {
@@ -416,13 +418,9 @@ async function fetchKlines(gen, isSwitch = false) {
       return { t, o, h, l, c, v, bv, baseV: v, baseBv: bv, del, dp: v > 0 ? (del / v) * 100 : 0 };
     });
 
-    const fromMs = bars[0].t, toMs = Date.now() + TF_MS[tf], step = ROW_STEP[sym][tf] || 1;
-    try {
-      const bd = await jget(`${API_BASE}/api/bundle?sym=${sym}&tf=${tf}&from_ms=${fromMs}&to_ms=${toMs}&step=${step}`, {}, 6000);
-      if (gen !== S.reqGen) return;
+    if (bd && bd.status) {
       applyBundlePayload(bd, sym, tf, bars, nowMs, isSwitch && !VIEW_CACHE.has(`${sym}|${tf}`));
-    } catch (_) {
-      if (gen !== S.reqGen) return;
+    } else {
       S.bars = bars; S.snapTs = nowMs; S.loading = false;
       if (isSwitch) { S.smoothMinP = null; S.smoothMaxP = null; }
       S.dataVer++;
@@ -598,9 +596,10 @@ function ingestLiveTick(gen, p, usd, isSell, tsMs, venue, isBig) {
   }
 
   if (S.bars.length) {
+    const isRefVenue = (venue === "BN-P") || (S.sym === "USDJPY" && venue === "HL");
     const last = S.bars[S.bars.length - 1];
     if (openT > last.t) {
-      if (venue === "BN-P") {
+      if (isRefVenue) {
         S.bars.push({
           t: openT, o: p, h: p, l: p, c: p,
           v: usd, bv: isSell ? 0 : usd, baseV: 0, baseBv: 0,
@@ -609,7 +608,7 @@ function ingestLiveTick(gen, p, usd, isSell, tsMs, venue, isBig) {
         if (S.bars.length > 220) S.bars.shift();
       }
     } else if (last.t === openT && tsMs >= S.snapTs) {
-      if (venue === "BN-P") {
+      if (isRefVenue) {
         last.c = p;
         if (p > last.h) last.h = p;
         if (p < last.l) last.l = p;
@@ -621,7 +620,7 @@ function ingestLiveTick(gen, p, usd, isSell, tsMs, venue, isBig) {
       }
     }
   }
-  scheduleRenderThrottled(250);
+  scheduleRenderThrottled(60);
 }
 
 function connectLiveWS(gen) {
@@ -660,12 +659,17 @@ function connectLiveWS(gen) {
           }
           if (S.mode === "heatmap") S.heatTexKey = "";
           if (!S.wsFastShown) { S.wsFastShown = true; updateBadge(); }
-          scheduleRenderThrottled(120);
+          scheduleRenderThrottled(60);
         }
       } catch (_) {}
     };
     ws.onerror = () => {
       if (!openedLocal && gen === S.reqGen) connectDirectBinanceWS(gen);
+    };
+    ws.onclose = () => {
+      if (gen === S.reqGen && openedLocal) {
+        setTimeout(() => { if (gen === S.reqGen) connectLiveWS(gen); }, 1500);
+      }
     };
     S.sockets.push(ws);
   } catch (_) {

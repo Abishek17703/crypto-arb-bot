@@ -44,8 +44,8 @@ if [ ! -x /opt/orderflow-pro/venv/bin/python ]; then
   fi
   python3 -m venv /opt/orderflow-pro/venv
 fi
-if ! /opt/orderflow-pro/venv/bin/python -c "import fastapi, uvicorn, aiohttp, websockets" 2>/dev/null; then
-  /opt/orderflow-pro/venv/bin/pip install --prefer-binary --no-cache-dir -q fastapi uvicorn aiohttp websockets
+if ! /opt/orderflow-pro/venv/bin/python -c "import fastapi, uvicorn, aiohttp, websockets, orjson, uvloop" 2>/dev/null; then
+  /opt/orderflow-pro/venv/bin/pip install --prefer-binary --no-cache-dir -q fastapi uvicorn aiohttp websockets orjson uvloop
 fi
 
 echo "[3/5] Installing orderflow-pro.service..."
@@ -61,6 +61,7 @@ WorkingDirectory=/opt/orderflow-pro
 Environment=HOST=127.0.0.1
 Environment=PORT=8765
 Environment=MALLOC_ARENA_MAX=2
+Nice=-5
 ExecStart=/opt/orderflow-pro/venv/bin/python -u /opt/orderflow-pro/server.py
 Restart=always
 RestartSec=3
