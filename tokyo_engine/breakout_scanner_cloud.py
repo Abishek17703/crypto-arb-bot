@@ -70,23 +70,116 @@ def get_control_put_url() -> str:
 
 
 def read_slot_control() -> dict:
-    """Read user's 1-tap Flat/Full toggle from S3 (auto-expires Full after 48h safety cap)."""
-    default = {"full": False, "ts": 0, "coins": []}
+    """Read user's 1-tap Flat/Full toggle + tracked live trades from S3."""
+    default = {"full": False, "ts": 0, "trades": []}
     s3 = get_s3()
     if s3 is not None:
         try:
             obj = s3.get_object(Bucket=BUCKET, Key=CONTROL_KEY)
             d = json.loads(obj["Body"].read().decode("utf-8"))
             if isinstance(d, dict):
+                now_ms = int(time.time() * 1000)
                 full = bool(d.get("full", False))
                 ts = int(d.get("ts", 0))
-                # Safety auto-reset if user forgot to unmute for > 48h
-                if full and ts > 0 and (int(time.time() * 1000) - ts) > 48 * 3_600_000:
+                if full and ts > 0 and (now_ms - ts) > 48 * 3_600_000:
                     full = False
-                return {"full": full, "ts": ts, "coins": d.get("coins", [])}
+                raw_tr = d.get("trades", [])
+                trades = []
+                if isinstance(raw_tr, list):
+                    for tr in raw_tr[:20]:
+                        if not isinstance(tr, dict):
+                            continue
+                        ets = int(tr.get("entry_ts", 0))
+                        if not tr.get("sym") or ets <= 0 or (now_ms - ets) > 7 * 86_400_000:
+                            continue
+                        trades.append(tr)
+                return {"full": full, "ts": ts, "trades": trades}
         except Exception:
             pass
     return default
+
+
+def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_ms: int):
+    """Auto-check user's taken trades against Binance 1h candles for TP, SL, and 48h expiry."""
+    active_trades = []
+    user_expired = []
+    today_key = breakout_day_key(now_ms)
+    user_sl_today = 0
+    has_user_today = False
+
+    for tr in user_trades:
+        sym = str(tr.get("sym", ""))
+        coin = str(tr.get("coin", sym.replace("USDT", "")))
+        side_str = str(tr.get("side", "LONG")).upper()
+        sd = 1 if side_str == "LONG" else -1
+        ep = float(tr.get("entry", 0.0))
+        sl = float(tr.get("sl", 0.0))
+        tp = float(tr.get("tp", 0.0))
+        entry_ts = int(tr.get("entry_ts", 0))
+        tid = str(tr.get("id", f"{sym}_{entry_ts}"))
+        if ep <= 0 or sl <= 0 or tp <= 0 or entry_ts <= 0:
+            continue
+
+        px_div = 1000.0 if sym.startswith("1000") else 1.0
+        ks = raw_map.get(sym, [])
+        status = "OPEN"
+        exit_day = None
+        for k in ks:
+            k_open = int(k[0])
+            # Only check bars starting at or after the signal close bar
+            if k_open + 3_600_000 <= entry_ts or k_open < entry_ts - 60_000:
+                continue
+            hi = float(k[2]) / px_div
+            lo = float(k[3]) / px_div
+            hit_sl = (lo <= sl) if sd == 1 else (hi >= sl)
+            hit_tp = (hi >= tp) if sd == 1 else (lo <= tp)
+            if hit_sl:
+                status = "SL"
+                exit_day = breakout_day_key(k_open + 3_600_000)
+                break
+            if hit_tp:
+                status = "TP"
+                exit_day = breakout_day_key(k_open + 3_600_000)
+                break
+
+        if status == "SL":
+            if exit_day == today_key:
+                user_sl_today += 1
+                has_user_today = True
+            continue
+        if status == "TP":
+            if exit_day == today_key:
+                has_user_today = True
+            continue
+
+        has_user_today = True
+        age_h = max(0.0, (now_ms - entry_ts) / 3_600_000.0)
+        lp = live_map.get(sym, ep * px_div) / px_div
+        pnl_pct = ((lp - ep) / max(ep, 1e-12)) * 100.0 * sd
+        item = {
+            "id": tid,
+            "sym": sym,
+            "coin": coin,
+            "side": side_str,
+            "entry": ep,
+            "sl": sl,
+            "tp": tp,
+            "entry_str": fmt_px(ep),
+            "sl_str": fmt_px(sl),
+            "tp_str": fmt_px(tp),
+            "entry_ts": entry_ts,
+            "entry_ist": fmt_ist(entry_ts),
+            "age_h": round(age_h, 1),
+            "hours_left": round(max(0.0, 48.0 - age_h), 1),
+            "pnl_pct": round(pnl_pct, 2),
+            "user_tracked": True,
+        }
+        if age_h >= 48.0:
+            user_expired.append(item)
+        else:
+            active_trades.append(item)
+
+    return active_trades, user_expired, user_sl_today, has_user_today
 
 
 def fmt_ist(ms: int) -> str:
@@ -326,10 +419,23 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
         cl_arr = [float(k[4]) for k in ks]
         ema_map[s] = (ema_arr(cl_arr, 20), ema_arr(cl_arr, 50))
 
+    now_sec = int(time.time())
+    now_ms = now_sec * 1000
     ctrl = read_slot_control()
-    user_full = bool(ctrl.get("full", False))
-    open_tracked, expired_48h, today_sl_count = track_history(btc_ks, raw_map, ema_map, int(ctrl.get("ts", 0)))
+    user_full_manual = bool(ctrl.get("full", False))
+    active_trades, user_expired, user_sl_today, has_user_today = evaluate_user_trades(
+        ctrl.get("trades", []), raw_map, live_map, now_ms
+    )
+    open_tracked, sim_expired_48h, sim_sl_today = track_history(btc_ks, raw_map, ema_map, int(ctrl.get("ts", 0)))
+
+    # Use user's real tracked trades when present; fall back to simulated safety net when empty
+    active_count = len(active_trades) + len(user_expired)
+    held_syms = {t["sym"] for t in active_trades} | {t["sym"] for t in user_expired}
+    slots_left = 0 if user_full_manual else max(0, MAX_SLOTS - active_count)
+    user_full = user_full_manual or (slots_left == 0)
+    today_sl_count = user_sl_today if (has_user_today or active_count > 0) else sim_sl_today
     daily_paused = (today_sl_count >= 2)
+    expired_48h = user_expired if user_expired else (sim_expired_48h if active_count == 0 else [])
 
     def build_view(offset: int) -> dict:
         btc_sub = btc_ks[:len(btc_ks) + offset + 1]
@@ -380,7 +486,9 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
         if need_side == 0:
             mode_tag = "CHOP"
         sig_ok = (len(aligned) >= min_need)
-        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd, mode_tag) for r in aligned[:MAX_SLOTS]] if sig_ok else []
+        fresh_aligned = [r for r in aligned if r["sym"] not in held_syms]
+        take_n = min(MAX_SLOTS, slots_left) if slots_left > 0 else MAX_SLOTS
+        orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd, mode_tag) for r in fresh_aligned[:take_n]] if sig_ok else []
         watchlist = [
             {
                 "coin": (r["sym"].replace("USDT", "")[4:] if r["sym"].startswith("1000") else r["sym"].replace("USDT", "")),
@@ -408,23 +516,38 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "watchlist": watchlist,
         }
 
-    now_sec = int(time.time())
-    now_ms = now_sec * 1000
     sec_into_hr = now_sec % 3600
     secs_to_close = 3600 - sec_into_hr
+    hr_bucket = now_sec // 3600
     closed = build_view(-2)
     developing = build_view(-1)
 
-    # Entries allowed ONLY when user is NOT marked Full AND 2-loss daily pause is NOT triggered!
-    entries_allowed = (not user_full) and (not daily_paused)
-    closed_fire = entries_allowed and closed["signal_active"]
-    dev_fire = entries_allowed and developing["signal_active"]
+    # Entries allowed ONLY when slots are open AND 2-loss daily pause is NOT triggered!
+    entries_allowed = (not user_full) and (not daily_paused) and (slots_left > 0)
+    closed_fire = entries_allowed and closed["signal_active"] and len(closed["orders"]) > 0
+    dev_fire = entries_allowed and developing["signal_active"] and len(developing["orders"]) > 0
 
-    # Alert event logic for Android APK (entries + 48h expiry close calls; silenced >15m past close)
+    # Alert event logic for Android APK:
+    # 1) User-tracked 48h expired trades ALWAYS ring immediately & re-ring hourly until marked Closed!
+    # 2) New confirmed entries & 1-min warnings ring only when slots are free and not paused.
     alert_event = None
-    if expired_48h and closed_fire and sec_into_hr <= 900:
+    if user_expired:
+        exp_coins = sorted(x["coin"] for x in user_expired)
+        exp_txt = ", ".join(exp_coins)
+        alert_event = {
+            "id": f"close48h_{'_'.join(exp_coins)}_{hr_bucket}",
+            "kind": "close_48h",
+            "title": f"CLOSE NOW (48H): {exp_txt}",
+            "body": f"48h max hold reached — close {exp_txt} at market & tap Closed",
+            "bar_open_ms": closed["bar_open_ms"],
+            "bar_close_ist": closed["bar_close_ist"],
+            "regime": closed["regime"],
+            "aligned_cnt": len(user_expired),
+            "coins": exp_coins,
+        }
+    elif expired_48h and closed_fire and sec_into_hr <= 900:
         exp_txt = ", ".join(x["coin"] for x in expired_48h)
-        new_txt = ", ".join(o["coin"] for o in closed["orders"][:MAX_SLOTS])
+        new_txt = ", ".join(o["coin"] for o in closed["orders"][:slots_left])
         alert_event = {
             "id": f"close_and_open_{closed['bar_open_ms']}",
             "kind": "close_and_open",
@@ -434,7 +557,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "bar_close_ist": closed["bar_close_ist"],
             "regime": closed["regime"],
             "aligned_cnt": closed["aligned_cnt"],
-            "coins": [x["coin"] for x in expired_48h] + [o["coin"] for o in closed["orders"][:MAX_SLOTS]],
+            "coins": [x["coin"] for x in expired_48h] + [o["coin"] for o in closed["orders"][:slots_left]],
         }
     elif expired_48h and sec_into_hr <= 900:
         exp_txt = ", ".join(x["coin"] for x in expired_48h)
@@ -450,7 +573,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "coins": [x["coin"] for x in expired_48h],
         }
     elif closed_fire and sec_into_hr <= 900:
-        coins_txt = ", ".join(o["coin"] for o in closed["orders"][:MAX_SLOTS])
+        coins_txt = ", ".join(o["coin"] for o in closed["orders"][:slots_left])
         side_lbl = "CHOP BREAK" if closed["mode"] == "CHOP" else ("SHORT" if closed["regime"] == "SHORT_ONLY" else "LONG")
         alert_event = {
             "id": f"closed_{closed['bar_open_ms']}",
@@ -461,10 +584,10 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "bar_close_ist": closed["bar_close_ist"],
             "regime": closed["regime"],
             "aligned_cnt": closed["aligned_cnt"],
-            "coins": [o["coin"] for o in closed["orders"][:MAX_SLOTS]],
+            "coins": [o["coin"] for o in closed["orders"][:slots_left]],
         }
     elif dev_fire and 3515 <= sec_into_hr <= 3599:
-        coins_txt = ", ".join(o["coin"] for o in developing["orders"][:MAX_SLOTS])
+        coins_txt = ", ".join(o["coin"] for o in developing["orders"][:slots_left])
         side_lbl = "CHOP BREAK" if developing["mode"] == "CHOP" else ("SHORT" if developing["regime"] == "SHORT_ONLY" else "LONG")
         alert_event = {
             "id": f"preclose_{developing['bar_open_ms']}",
@@ -475,7 +598,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "bar_close_ist": developing["bar_close_ist"],
             "regime": developing["regime"],
             "aligned_cnt": developing["aligned_cnt"],
-            "coins": [o["coin"] for o in developing["orders"][:MAX_SLOTS]],
+            "coins": [o["coin"] for o in developing["orders"][:slots_left]],
         }
 
     return {
@@ -483,16 +606,19 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
         "host": "AWS Tokyo EC2 (24/7 Cloud)",
         "strategy": "BO + CHOP_IDIO (4s + 2-Loss Pause)",
         "max_slots": MAX_SLOTS,
+        "slots_left": slots_left,
         "risk_usd": risk_usd,
         "ts_ms": now_ms,
         "updated_ist": fmt_ist(now_ms),
         "secs_to_close": secs_to_close,
         "coins_scanned": len(raw_map),
         "user_full": user_full,
+        "user_full_manual": user_full_manual,
         "slots_full": user_full,
         "daily_paused": daily_paused,
         "today_sl_count": today_sl_count,
         "slotControlUrl": get_control_put_url(),
+        "active_trades": active_trades,
         "expired_48h": expired_48h,
         "closed": closed,
         "developing": developing,

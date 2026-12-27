@@ -66,8 +66,26 @@
   .close-title { font-size: 13px; font-weight: 600; color: #f87171; }
   .close-sub { font-size: 11px; color: #9ca3af; }
   .close-coins { display: flex; flex-wrap: wrap; gap: 6px; }
-  .close-pill { background: #261b1d; color: #fff; font-size: 13px; font-weight: 600; padding: 5px 10px; border-radius: 8px; }
-  .close-pill span { font-size: 10px; color: #9ca3af; font-weight: 500; margin-left: 4px; }
+  .close-pill { background: #261b1d; color: #fff; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #4c2328; }
+  .close-pill span { font-size: 10px; color: #9ca3af; font-weight: 500; }
+  .close-ack { border: none; background: #ef4444; color: #fff; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+  .close-ack:active { opacity: 0.8; }
+
+  .act-card { background: #13181d; border: 1px solid #1e2a36; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  .act-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; color: #93c5fd; font-weight: 600; }
+  .act-list { display: flex; flex-direction: column; gap: 6px; }
+  .act-row { display: flex; justify-content: space-between; align-items: center; background: #1a2028; border-radius: 9px; padding: 8px 10px; font-size: 12px; }
+  .act-left { display: flex; align-items: center; gap: 6px; }
+  .act-right { display: flex; align-items: center; gap: 8px; }
+  .act-time { font-size: 11px; color: #9ca3af; }
+  .act-time.soon { color: #fbbf24; font-weight: 600; }
+  .act-x { border: none; background: #2a313b; color: #d1d5db; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+  .act-x:active { background: #3b4452; }
+
+  .take-btn { border: 1px solid #1f3d2b; background: #112218; color: #4ade80; font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 7px; cursor: pointer; }
+  .take-btn.on { border-color: #22c55e; background: #163322; color: #86efac; }
+  .take-btn:active { opacity: 0.8; }
+  .chead-r { display: flex; align-items: center; gap: 8px; }
 </style>
 </head>
 <body>
@@ -97,6 +115,7 @@ const FEED_URL = "https://crypto-arb-bot-tokyo-bin-767579108352.s3.ap-northeast-
 const CHECK_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 let TAB = "live";
 let LAST_DATA = null;
+let LAST_PUT_TS = 0;
 
 function doCopy(val, lbl) {
   if (window.AndroidBridge && window.AndroidBridge.copyText) {
@@ -140,14 +159,72 @@ function fmtQty(q) {
   return q.toFixed(4);
 }
 
-function renderCard(o, isClosed) {
+function getTrackedList() {
+  const d = LAST_DATA || {};
+  const act = Array.isArray(d.active_trades) ? d.active_trades : [];
+  const exp = Array.isArray(d.expired_48h) ? d.expired_48h.filter(x => x.user_tracked) : [];
+  return [...act, ...exp].map(t => ({
+    id: t.id, sym: t.sym, coin: t.coin, side: t.side,
+    entry: t.entry, sl: t.sl, tp: t.tp, entry_ts: t.entry_ts
+  }));
+}
+
+async function saveControl(manualFull, trades) {
+  if (!LAST_DATA || !LAST_DATA.slotControlUrl) return;
+  LAST_PUT_TS = Date.now();
+  await fetch(LAST_DATA.slotControlUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ full: !!manualFull, ts: LAST_PUT_TS, trades }),
+  });
+  setTimeout(() => poll(true), 18000);
+}
+
+async function takeOrder(idx) {
+  const d = LAST_DATA;
+  if (!d || !d.closed || !Array.isArray(d.closed.orders)) return;
+  const o = d.closed.orders[idx];
+  if (!o) return;
+  const list = getTrackedList();
+  if (list.some(t => t.sym === o.sym)) return;
+  const entryTs = d.closed.bar_close_ms || Date.now();
+  const item = {
+    id: `${o.sym}_${entryTs}`,
+    sym: o.sym, coin: o.coin, side: o.side,
+    entry: o.entry, sl: o.sl, tp: o.tp, entry_ts: entryTs
+  };
+  const next = [...list, item];
+  d.active_trades = [...(d.active_trades || []), {
+    ...item, entry_str: o.entry_str, sl_str: o.sl_str, tp_str: o.tp_str,
+    age_h: 0, hours_left: 48, pnl_pct: o.drift_pct || 0, user_tracked: true
+  }];
+  d.closed.orders = d.closed.orders.filter(x => x.sym !== o.sym);
+  d.slots_left = Math.max(0, (d.max_slots || 4) - (d.active_trades.length + (d.expired_48h || []).filter(x => x.user_tracked).length));
+  d.user_full = !!d.user_full_manual || d.slots_left === 0;
+  render();
+  try { await saveControl(d.user_full_manual, next); } catch (_) {}
+}
+
+async function closeTracked(tid) {
+  const d = LAST_DATA;
+  if (!d) return;
+  const next = getTrackedList().filter(t => t.id !== tid);
+  d.active_trades = (d.active_trades || []).filter(t => t.id !== tid);
+  d.expired_48h = (d.expired_48h || []).filter(t => t.id !== tid);
+  d.slots_left = Math.max(0, (d.max_slots || 4) - (d.active_trades.length + d.expired_48h.filter(x => x.user_tracked).length));
+  d.user_full = !!d.user_full_manual || d.slots_left === 0;
+  render();
+  try { await saveControl(d.user_full_manual, next); } catch (_) {}
+}
+
+function renderCard(o, isClosed, idx) {
   const usd = Math.round(o.notional_15);
   const qty = fmtQty(o.qty_15);
   const isSh = o.side === "SHORT";
   const maxDrift = Math.max(0.35, (o.sl_pct || 2.5) * 0.15);
   const skip = (o.drift_pct > maxDrift) || (o.drift_pct < -1.5);
   const rightMeta = isClosed
-    ? `<span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span>`
+    ? `<div class="chead-r"><span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span><button class="take-btn" onclick="takeOrder(${idx})">+ Take</button></div>`
     : `<span class="drift">Wait :30</span>`;
   return `
     <div class="card">
@@ -189,17 +266,20 @@ function render() {
   document.getElementById("cdTxt").textContent = `${Math.floor((d.secs_to_close || 0) / 60)}m to close`;
 
   const maxSlots = d.max_slots || 4;
+  const activeTrades = Array.isArray(d.active_trades) ? d.active_trades : [];
+  const exp48 = Array.isArray(d.expired_48h) ? d.expired_48h : [];
   const userFull = !!d.user_full;
   const dailyPaused = !!d.daily_paused;
+  const usedSlots = activeTrades.length + exp48.filter(x => x.user_tracked).length;
   const slotBtn = document.getElementById("btnSlot");
   if (slotBtn && !slotBtn.dataset.busy) {
-    slotBtn.textContent = userFull ? "Full · Muted" : "Flat";
+    slotBtn.textContent = userFull ? `${Math.max(usedSlots, maxSlots)}/${maxSlots} Muted` : (usedSlots > 0 ? `${usedSlots}/${maxSlots} Open` : "Flat");
     slotBtn.className = userFull ? "slot-btn full" : "slot-btn";
   }
 
-  const liveOrders = (!userFull && !dailyPaused && cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, maxSlots) : [];
-  const exp48 = Array.isArray(d.expired_48h) ? d.expired_48h : [];
-  const upOrders = (!userFull && !dailyPaused && Array.isArray(dv.orders)) ? dv.orders.slice(0, maxSlots) : [];
+  const slotsLeft = typeof d.slots_left === "number" ? d.slots_left : Math.max(0, maxSlots - usedSlots);
+  const liveOrders = (!userFull && !dailyPaused && slotsLeft > 0 && cl.signal_active && Array.isArray(cl.orders)) ? cl.orders.slice(0, slotsLeft) : [];
+  const upOrders = (!userFull && !dailyPaused && slotsLeft > 0 && Array.isArray(dv.orders)) ? dv.orders.slice(0, slotsLeft) : [];
   const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
 
   const liveBadge = liveOrders.length + exp48.length;
@@ -213,27 +293,43 @@ function render() {
         <div class="close-card">
           <div class="close-head">
             <span class="close-title">Close at market · 48h expired</span>
-            <span class="close-sub">Max hold reached</span>
+            <span class="close-sub">Rings hourly until closed</span>
           </div>
           <div class="close-coins">
-            ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}</span></span>`).join("")}
+            ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}${x.age_h ? " · " + Math.round(x.age_h) + "h" : ""}</span>${x.user_tracked ? `<button class="close-ack" onclick="closeTracked('${x.id}')">Closed</button>` : ""}</span>`).join("")}
+          </div>
+        </div>`;
+    }
+    if (activeTrades.length) {
+      html += `
+        <div class="act-card">
+          <div class="act-head"><span>Active Trades (${usedSlots}/${maxSlots})</span><span>Auto TP/SL + 48h call</span></div>
+          <div class="act-list">
+            ${activeTrades.map(t => {
+              const pnlCls = t.pnl_pct >= 0 ? "reg-lg" : "reg-sh";
+              const soon = t.hours_left <= 4;
+              return `<div class="act-row">
+                <div class="act-left"><b style="color:#fff">${t.coin}</b><span class="${t.side === "SHORT" ? "side-sh" : "side-lg"}">${t.side}</span><span class="num ${pnlCls}">${t.pnl_pct >= 0 ? "+" : ""}${t.pnl_pct}%</span></div>
+                <div class="act-right"><span class="act-time num ${soon ? "soon" : ""}">${t.hours_left}h left</span><button class="act-x" onclick="closeTracked('${t.id}')">Close</button></div>
+              </div>`;
+            }).join("")}
           </div>
         </div>`;
     }
     if (liveOrders.length) {
-      html += liveOrders.map(o => renderCard(o, true)).join("");
+      html += liveOrders.map((o, i) => renderCard(o, true, i)).join("");
     } else if (!exp48.length) {
       if (dailyPaused) {
-        html = `<div class="empty"><b>Paused for today (2 SLs hit)</b>Resumes at 05:30 IST tomorrow</div>`;
+        html += `<div class="empty"><b>Paused for today (2 SLs hit)</b>Resumes at 06:00 IST tomorrow</div>`;
       } else if (userFull) {
-        html = `<div class="empty"><b>${maxSlots}/${maxSlots} Full · Calls muted</b>Tap "Full · Muted" above when a slot opens</div>`;
+        html += `<div class="empty"><b>${maxSlots}/${maxSlots} Full · Calls muted</b>Auto-unmutes on TP/SL or tap Close above</div>`;
       } else {
-        html = `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
+        html += `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
       }
     }
   } else {
     if (upOrders.length) {
-      html += upOrders.map(o => renderCard(o, false)).join("");
+      html += upOrders.map((o, i) => renderCard(o, false, i)).join("");
     } else if (watchlist.length) {
       html += `<div class="wlist">` + watchlist.map(w => `
         <div class="wrow">
@@ -247,7 +343,8 @@ function render() {
   document.getElementById("content").innerHTML = html;
 }
 
-async function poll() {
+async function poll(force) {
+  if (!force && (Date.now() - LAST_PUT_TS) < 17000) return;
   try {
     const r = await fetch(FEED_URL + "?t=" + Date.now(), { cache: "no-store" });
     const d = await r.json();
@@ -270,21 +367,17 @@ document.getElementById("tabUp").onclick = () => {
 document.getElementById("btnSlot").onclick = async () => {
   if (!LAST_DATA || !LAST_DATA.slotControlUrl) return;
   const btn = document.getElementById("btnSlot");
-  const nextFull = !LAST_DATA.user_full;
+  const nextManualFull = !LAST_DATA.user_full_manual;
   btn.dataset.busy = "1";
   btn.textContent = "...";
   try {
-    await fetch(LAST_DATA.slotControlUrl, {
-      method: "PUT",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ full: nextFull, ts: Date.now() }),
-    });
-    LAST_DATA.user_full = nextFull;
-    LAST_DATA.slots_full = nextFull;
+    await saveControl(nextManualFull, getTrackedList());
+    LAST_DATA.user_full_manual = nextManualFull;
+    LAST_DATA.user_full = nextManualFull || (LAST_DATA.slots_left === 0);
+    LAST_DATA.slots_full = LAST_DATA.user_full;
   } catch (_) {}
   delete btn.dataset.busy;
   render();
-  setTimeout(poll, 3500);
 };
 document.getElementById("btnCall").onclick = () => {
   if (window.AndroidBridge && window.AndroidBridge.testAlert) window.AndroidBridge.testAlert();
