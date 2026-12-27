@@ -23,9 +23,9 @@ CONTROL_KEY = "breakout-slot-control.json"
 LOCAL_OUT = "/tmp/breakout-scanner-live.json"
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# Blind-verified optimal config (4 slots x $18.75 = $75 max batch risk on $5K)
-MAX_SLOTS = 4
-RISK_PER_TRADE_USD = 18.75
+# Blind-verified Fast-Eval Sweet Spot: 3 slots x $44 = $132 max batch risk on $5K Turbo eval (switch to 4 x $22.50 once funded)
+MAX_SLOTS = 3
+RISK_PER_TRADE_USD = 44.0
 
 SCANNER_42_COINS = [
     "1000BONKUSDT", "1000FLOKIUSDT", "1000PEPEUSDT", "1000SHIBUSDT",
@@ -640,7 +640,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     return {
         "ok": True,
         "host": "AWS Tokyo EC2 (24/7 Cloud)",
-        "strategy": "BO 48h + CHOP 24h + Flip Close (4s + 2-Loss Pause)",
+        "strategy": "BO 48h + CHOP 24h + Flip Close (3s x $44 Fast Eval + 2-Loss Pause)",
         "max_slots": MAX_SLOTS,
         "slots_left": slots_left,
         "risk_usd": risk_usd,
