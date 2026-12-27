@@ -99,18 +99,27 @@ def read_slot_control() -> dict:
     return default
 
 
-def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_ms: int):
-    """Auto-check user's taken trades against Binance 1h candles for TP, SL, and 48h expiry."""
+def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_ms: int, closed_view: dict = None):
+    """Auto-check user's taken trades against Binance 1h candles for TP, SL, 24h/48h max hold,
+    and blind-verified CHOP_BO_RED (close red CHOP trade when opposite BO breakout fires)."""
     active_trades = []
     user_expired = []
     today_key = breakout_day_key(now_ms)
     user_sl_today = 0
     has_user_today = False
 
+    opp_bo_side = 0
+    if closed_view and closed_view.get("mode") == "BO" and closed_view.get("signal_active"):
+        if closed_view.get("regime") == "LONG_ONLY":
+            opp_bo_side = 1
+        elif closed_view.get("regime") == "SHORT_ONLY":
+            opp_bo_side = -1
+
     for tr in user_trades:
         sym = str(tr.get("sym", ""))
         coin = str(tr.get("coin", sym.replace("USDT", "")))
         side_str = str(tr.get("side", "LONG")).upper()
+        tag = str(tr.get("tag", "BO")).upper()
         sd = 1 if side_str == "LONG" else -1
         ep = float(tr.get("entry", 0.0))
         sl = float(tr.get("sl", 0.0))
@@ -153,17 +162,22 @@ def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_m
             continue
 
         has_user_today = True
+        max_hold_h = 24.0 if tag == "CHOP" else 48.0
         age_h = max(0.0, (now_ms - entry_ts) / 3_600_000.0)
         lp = live_map.get(sym, ep * px_div) / px_div
         pnl_pct = ((lp - ep) / max(ep, 1e-12)) * 100.0 * sd
         sl_pct_val = max(0.1, abs(ep - sl) / max(ep, 1e-12) * 100.0)
         risk_u = float(tr.get("risk_usd", RISK_PER_TRADE_USD))
         pnl_usd = (pnl_pct / sl_pct_val) * risk_u
+        flip_close = (tag == "CHOP" and opp_bo_side == -sd and pnl_pct < 0.0)
+        reason = "OPP_BO_FLIP" if flip_close else (f"MAX_HOLD_{int(max_hold_h)}H" if age_h >= max_hold_h else "")
         item = {
             "id": tid,
             "sym": sym,
             "coin": coin,
             "side": side_str,
+            "tag": tag,
+            "max_hold_h": int(max_hold_h),
             "entry": ep,
             "sl": sl,
             "tp": tp,
@@ -176,12 +190,13 @@ def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_m
             "entry_ts": entry_ts,
             "entry_ist": fmt_ist(entry_ts),
             "age_h": round(age_h, 1),
-            "hours_left": round(max(0.0, 48.0 - age_h), 1),
+            "hours_left": round(max(0.0, max_hold_h - age_h), 1),
             "pnl_pct": round(pnl_pct, 2),
             "pnl_usd": round(pnl_usd, 2),
+            "reason": reason,
             "user_tracked": True,
         }
-        if age_h >= 48.0:
+        if age_h >= max_hold_h or flip_close:
             user_expired.append(item)
         else:
             active_trades.append(item)
@@ -305,17 +320,20 @@ def track_history(btc_ks, raw_map, ema_map, user_full_ts: int):
             held = (t - p["entry_t"]) // 3_600_000
             hit_sl = (lo <= p["sl"]) if p["side"] == 1 else (hi >= p["sl"])
             hit_tp = (hi >= p["tp"]) if p["side"] == 1 else (lo <= p["tp"])
+            mhold = 24 if p.get("tag") == "CHOP" else 48
             if hit_sl:
                 if bar_day == today_key:
                     today_sl_count += 1
             elif hit_tp:
                 pass
-            elif not is_live and held >= 48:
+            elif not is_live and held >= mhold:
                 if is_closed_bar:
                     raw_c = p["sym"].replace("USDT", "")
                     expired_48h.append({
                         "coin": raw_c[4:] if raw_c.startswith("1000") else raw_c,
                         "side": "LONG" if p["side"] == 1 else "SHORT",
+                        "tag": p.get("tag", "BO"),
+                        "reason": f"MAX_HOLD_{mhold}H",
                         "entry_ist": fmt_ist(p["entry_t"] + 3_600_000),
                     })
             else:
@@ -365,6 +383,7 @@ def track_history(btc_ks, raw_map, ema_map, user_full_ts: int):
             open_pos.append({
                 "sym": c["sym"], "side": sd, "entry": ep,
                 "sl": sl, "tp": tp, "entry_t": t,
+                "tag": "BO" if reg != 0 else "CHOP",
             })
             held_syms.add(c["sym"])
 
@@ -430,21 +449,9 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     now_ms = now_sec * 1000
     ctrl = read_slot_control()
     user_full_manual = bool(ctrl.get("full", False))
-    active_trades, user_expired, user_sl_today, has_user_today = evaluate_user_trades(
-        ctrl.get("trades", []), raw_map, live_map, now_ms
-    )
     open_tracked, sim_expired_48h, sim_sl_today = track_history(btc_ks, raw_map, ema_map, int(ctrl.get("ts", 0)))
 
-    # Use user's real tracked trades when present; fall back to simulated safety net when empty
-    active_count = len(active_trades) + len(user_expired)
-    held_syms = {t["sym"] for t in active_trades} | {t["sym"] for t in user_expired}
-    slots_left = 0 if user_full_manual else max(0, MAX_SLOTS - active_count)
-    user_full = user_full_manual or (slots_left == 0)
-    today_sl_count = user_sl_today if (has_user_today or active_count > 0) else sim_sl_today
-    daily_paused = (today_sl_count >= 2)
-    expired_48h = user_expired if user_expired else (sim_expired_48h if active_count == 0 else [])
-
-    def build_view(offset: int) -> dict:
+    def build_view(offset: int, held_syms_f: set, slots_left_f: int) -> dict:
         btc_sub = btc_ks[:len(btc_ks) + offset + 1]
         btc_closes = [float(x[4]) for x in btc_sub]
         btc_px = btc_closes[-1]
@@ -493,8 +500,8 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
         if need_side == 0:
             mode_tag = "CHOP"
         sig_ok = (len(aligned) >= min_need)
-        fresh_aligned = [r for r in aligned if r["sym"] not in held_syms]
-        take_n = min(MAX_SLOTS, slots_left) if slots_left > 0 else MAX_SLOTS
+        fresh_aligned = [r for r in aligned if r["sym"] not in held_syms_f]
+        take_n = min(MAX_SLOTS, slots_left_f) if slots_left_f > 0 else MAX_SLOTS
         orders = [format_order(r, live_map.get(r["sym"], r["cl"]), risk_usd, mode_tag) for r in fresh_aligned[:take_n]] if sig_ok else []
         watchlist = [
             {
@@ -523,11 +530,26 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
             "watchlist": watchlist,
         }
 
+    # Build preliminary closed view so evaluate_user_trades knows if an opposite BO breakout just fired
+    closed_pre = build_view(-2, set(), MAX_SLOTS)
+    active_trades, user_expired, user_sl_today, has_user_today = evaluate_user_trades(
+        ctrl.get("trades", []), raw_map, live_map, now_ms, closed_view=closed_pre
+    )
+
+    # Use user's real tracked trades when present; fall back to simulated safety net when empty
+    active_count = len(active_trades) + len(user_expired)
+    held_syms = {t["sym"] for t in active_trades} | {t["sym"] for t in user_expired}
+    slots_left = 0 if user_full_manual else max(0, MAX_SLOTS - active_count)
+    user_full = user_full_manual or (slots_left == 0)
+    today_sl_count = user_sl_today if (has_user_today or active_count > 0) else sim_sl_today
+    daily_paused = (today_sl_count >= 2)
+    expired_48h = user_expired if user_expired else (sim_expired_48h if active_count == 0 else [])
+
     sec_into_hr = now_sec % 3600
     secs_to_close = 3600 - sec_into_hr
     hr_bucket = now_sec // 3600
-    closed = build_view(-2)
-    developing = build_view(-1)
+    closed = build_view(-2, held_syms, slots_left)
+    developing = build_view(-1, held_syms, slots_left)
 
     # Entries allowed ONLY when slots are open AND 2-loss daily pause is NOT triggered!
     entries_allowed = (not user_full) and (not daily_paused) and (slots_left > 0)
@@ -535,17 +557,24 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     dev_fire = entries_allowed and developing["signal_active"] and len(developing["orders"]) > 0
 
     # Alert event logic for Android APK:
-    # 1) User-tracked 48h expired trades ALWAYS ring immediately & re-ring hourly until marked Closed!
+    # 1) User-tracked 24h/48h expired or OPP_BO_FLIP trades ALWAYS ring immediately & re-ring hourly until marked Closed!
     # 2) New confirmed entries & 1-min warnings ring only when slots are free and not paused.
     alert_event = None
     if user_expired:
         exp_coins = sorted(x["coin"] for x in user_expired)
         exp_txt = ", ".join(exp_coins)
+        has_flip = any(x.get("reason") == "OPP_BO_FLIP" for x in user_expired)
+        reason_lbl = "FLIP" if has_flip else ("24H" if any(x.get("max_hold_h") == 24 for x in user_expired) else "48H")
+        body_txt = (
+            f"Opposite BTC breakout — close red CHOP ({exp_txt}) at market & tap Closed"
+            if has_flip
+            else f"Max hold reached ({reason_lbl}) — close {exp_txt} at market & tap Closed"
+        )
         alert_event = {
-            "id": f"close48h_{'_'.join(exp_coins)}_{hr_bucket}",
-            "kind": "close_48h",
-            "title": f"CLOSE NOW (48H): {exp_txt}",
-            "body": f"48h max hold reached — close {exp_txt} at market & tap Closed",
+            "id": f"close_{reason_lbl.lower()}_{'_'.join(exp_coins)}_{hr_bucket}",
+            "kind": "close_flip" if has_flip else "close_48h",
+            "title": f"CLOSE NOW ({reason_lbl}): {exp_txt}",
+            "body": body_txt,
             "bar_open_ms": closed["bar_open_ms"],
             "bar_close_ist": closed["bar_close_ist"],
             "regime": closed["regime"],
@@ -611,7 +640,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     return {
         "ok": True,
         "host": "AWS Tokyo EC2 (24/7 Cloud)",
-        "strategy": "BO + CHOP_IDIO (4s + 2-Loss Pause)",
+        "strategy": "BO 48h + CHOP 24h + Flip Close (4s + 2-Loss Pause)",
         "max_slots": MAX_SLOTS,
         "slots_left": slots_left,
         "risk_usd": risk_usd,

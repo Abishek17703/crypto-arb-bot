@@ -168,7 +168,7 @@ function getTrackedList() {
   const act = Array.isArray(d.active_trades) ? d.active_trades : [];
   const exp = Array.isArray(d.expired_48h) ? d.expired_48h.filter(x => x.user_tracked) : [];
   return [...act, ...exp].map(t => ({
-    id: t.id, sym: t.sym, coin: t.coin, side: t.side,
+    id: t.id, sym: t.sym, coin: t.coin, side: t.side, tag: t.tag || "BO",
     entry: t.entry, sl: t.sl, tp: t.tp, risk_usd: t.risk_usd || 18.75, entry_ts: t.entry_ts
   }));
 }
@@ -193,16 +193,18 @@ async function takeOrder(idx) {
   if (list.some(t => t.sym === o.sym)) return;
   const entryTs = d.closed.bar_close_ms || Date.now();
   const riskUsd = o.risk_usd || d.risk_usd || 18.75;
+  const tag = o.tag || "BO";
+  const maxHold = tag === "CHOP" ? 24 : 48;
   const item = {
     id: `${o.sym}_${entryTs}`,
-    sym: o.sym, coin: o.coin, side: o.side,
+    sym: o.sym, coin: o.coin, side: o.side, tag,
     entry: o.entry, sl: o.sl, tp: o.tp, risk_usd: riskUsd, entry_ts: entryTs
   };
   const next = [...list, item];
   d.active_trades = [...(d.active_trades || []), {
-    ...item, entry_str: o.entry_str, live_str: o.live_str || o.entry_str,
+    ...item, max_hold_h: maxHold, entry_str: o.entry_str, live_str: o.live_str || o.entry_str,
     sl_str: o.sl_str, tp_str: o.tp_str, sl_pct: o.sl_pct || 2.5,
-    age_h: 0, hours_left: 48, pnl_pct: o.drift_pct || 0, pnl_usd: 0, user_tracked: true
+    age_h: 0, hours_left: maxHold, pnl_pct: o.drift_pct || 0, pnl_usd: 0, user_tracked: true
   }];
   d.closed.orders = d.closed.orders.filter(x => x.sym !== o.sym);
   const used = d.active_trades.length + (d.expired_48h || []).filter(x => x.user_tracked).length;
@@ -267,16 +269,20 @@ function renderCard(o, isClosed, idx) {
 
 function renderOpenedCard(t, isExp) {
   const isSh = t.side === "SHORT";
+  const maxH = t.max_hold_h || (t.tag === "CHOP" ? 24 : 48);
   const pnlUsd = typeof t.pnl_usd === "number" ? t.pnl_usd : 0;
   const pnlCls = pnlUsd >= 0 ? "reg-lg" : "reg-sh";
   const timeCls = isExp ? "exp" : (t.hours_left <= 4 ? "soon" : "");
-  const timeTxt = isExp ? `48h expired (${Math.round(t.age_h || 48)}h) · Close now` : `${t.hours_left}h left to 48h close`;
+  const timeTxt = isExp
+    ? (t.reason === "OPP_BO_FLIP" ? "Opposite BTC breakout · Close now" : `${maxH}h expired (${Math.round(t.age_h || maxH)}h) · Close now`)
+    : `${t.hours_left}h left to ${maxH}h close`;
   return `
     <div class="card" style="${isExp ? "border:1px solid #5a262b;background:#1c1618;" : ""}">
       <div class="chead" style="margin-bottom:6px">
         <div class="coin-wrap">
           <span class="coin">${t.coin}</span>
           <span class="${isSh ? "side-sh" : "side-lg"}">${t.side}</span>
+          ${t.tag === "CHOP" ? `<span class="tag-chop">CHOP 24h</span>` : ""}
           <span class="entry-px num">${t.live_str || t.entry_str}</span>
         </div>
         <span class="num ${pnlCls}" style="font-size:13px">${pnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlUsd).toFixed(2)} (${t.pnl_pct >= 0 ? "+" : ""}${t.pnl_pct}%)</span>
@@ -328,14 +334,15 @@ function render() {
 
   let html = "";
   if (exp48.length && TAB !== "open") {
+    const hasFlip = exp48.some(x => x.reason === "OPP_BO_FLIP");
     html += `
       <div class="close-card">
         <div class="close-head">
-          <span class="close-title">Close at market · 48h expired</span>
+          <span class="close-title">${hasFlip ? "Close at market · Opposite BTC flip" : "Close at market · Max hold expired"}</span>
           <span class="close-sub">Rings hourly until closed</span>
         </div>
         <div class="close-coins">
-          ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}${x.age_h ? " · " + Math.round(x.age_h) + "h" : ""}</span>${x.user_tracked ? `<button class="close-ack" onclick="closeTracked('${x.id}')">Closed</button>` : ""}</span>`).join("")}
+          ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}${x.reason === "OPP_BO_FLIP" ? " · Flip" : (x.age_h ? " · " + Math.round(x.age_h) + "h" : "")}</span>${x.user_tracked ? `<button class="close-ack" onclick="closeTracked('${x.id}')">Closed</button>` : ""}</span>`).join("")}
         </div>
       </div>`;
   }
