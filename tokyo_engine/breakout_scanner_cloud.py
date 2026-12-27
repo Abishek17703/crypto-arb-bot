@@ -156,6 +156,9 @@ def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_m
         age_h = max(0.0, (now_ms - entry_ts) / 3_600_000.0)
         lp = live_map.get(sym, ep * px_div) / px_div
         pnl_pct = ((lp - ep) / max(ep, 1e-12)) * 100.0 * sd
+        sl_pct_val = max(0.1, abs(ep - sl) / max(ep, 1e-12) * 100.0)
+        risk_u = float(tr.get("risk_usd", RISK_PER_TRADE_USD))
+        pnl_usd = (pnl_pct / sl_pct_val) * risk_u
         item = {
             "id": tid,
             "sym": sym,
@@ -164,7 +167,10 @@ def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_m
             "entry": ep,
             "sl": sl,
             "tp": tp,
+            "risk_usd": round(risk_u, 2),
+            "sl_pct": round(sl_pct_val, 2),
             "entry_str": fmt_px(ep),
+            "live_str": fmt_px(lp),
             "sl_str": fmt_px(sl),
             "tp_str": fmt_px(tp),
             "entry_ts": entry_ts,
@@ -172,6 +178,7 @@ def evaluate_user_trades(user_trades: list, raw_map: dict, live_map: dict, now_m
             "age_h": round(age_h, 1),
             "hours_left": round(max(0.0, 48.0 - age_h), 1),
             "pnl_pct": round(pnl_pct, 2),
+            "pnl_usd": round(pnl_usd, 2),
             "user_tracked": True,
         }
         if age_h >= 48.0:
@@ -619,6 +626,8 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
         "today_sl_count": today_sl_count,
         "slotControlUrl": get_control_put_url(),
         "active_trades": active_trades,
+        "open_risk_usd": round(sum(t.get("risk_usd", RISK_PER_TRADE_USD) for t in active_trades + user_expired), 2),
+        "open_pnl_usd": round(sum(t.get("pnl_usd", 0.0) for t in active_trades + user_expired), 2),
         "expired_48h": expired_48h,
         "closed": closed,
         "developing": developing,

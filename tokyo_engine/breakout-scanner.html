@@ -71,19 +71,22 @@
   .close-ack { border: none; background: #ef4444; color: #fff; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
   .close-ack:active { opacity: 0.8; }
 
-  .act-card { background: #13181d; border: 1px solid #1e2a36; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
-  .act-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; color: #93c5fd; font-weight: 600; }
-  .act-list { display: flex; flex-direction: column; gap: 6px; }
-  .act-row { display: flex; justify-content: space-between; align-items: center; background: #1a2028; border-radius: 9px; padding: 8px 10px; font-size: 12px; }
-  .act-left { display: flex; align-items: center; gap: 6px; }
-  .act-right { display: flex; align-items: center; gap: 8px; }
+  .sum-bar { display: flex; justify-content: space-between; align-items: center; background: #16191d; border-radius: 12px; padding: 11px 14px; margin-bottom: 12px; font-size: 12px; color: #9ca3af; }
+  .sum-bar b { color: #ffffff; font-weight: 600; }
+  .open-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+  .om-box { background: #1d2127; border-radius: 8px; padding: 8px 10px; }
+  .om-box .lbl { font-size: 10px; color: #7b8390; margin-bottom: 2px; }
+  .om-box .val { font-size: 13px; font-weight: 600; color: #ffffff; }
+  .om-box.tp .val { color: #4ade80; }
+  .om-box.sl .val { color: #f87171; }
+  .open-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 12px; color: #9ca3af; }
   .act-time { font-size: 11px; color: #9ca3af; }
   .act-time.soon { color: #fbbf24; font-weight: 600; }
-  .act-x { border: none; background: #2a313b; color: #d1d5db; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
-  .act-x:active { background: #3b4452; }
+  .act-time.exp { color: #f87171; font-weight: 600; }
+  .act-x { border: 1px solid #3b2427; background: #261a1c; color: #fca5a5; font-size: 11px; font-weight: 600; padding: 5px 10px; border-radius: 7px; cursor: pointer; }
+  .act-x:active { opacity: 0.8; }
 
-  .take-btn { border: 1px solid #1f3d2b; background: #112218; color: #4ade80; font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 7px; cursor: pointer; }
-  .take-btn.on { border-color: #22c55e; background: #163322; color: #86efac; }
+  .take-btn { border: 1px solid #1f3d2b; background: #112218; color: #4ade80; font-size: 11px; font-weight: 600; padding: 5px 10px; border-radius: 7px; cursor: pointer; }
   .take-btn:active { opacity: 0.8; }
   .chead-r { display: flex; align-items: center; gap: 8px; }
 </style>
@@ -105,6 +108,7 @@
 
 <div class="tabs">
   <button id="tabLive" class="on">Live <span id="cntLive"></span></button>
+  <button id="tabOpen">Opened <span id="cntOpen"></span></button>
   <button id="tabUp">Upcoming <span id="cntUp"></span></button>
 </div>
 
@@ -165,7 +169,7 @@ function getTrackedList() {
   const exp = Array.isArray(d.expired_48h) ? d.expired_48h.filter(x => x.user_tracked) : [];
   return [...act, ...exp].map(t => ({
     id: t.id, sym: t.sym, coin: t.coin, side: t.side,
-    entry: t.entry, sl: t.sl, tp: t.tp, entry_ts: t.entry_ts
+    entry: t.entry, sl: t.sl, tp: t.tp, risk_usd: t.risk_usd || 18.75, entry_ts: t.entry_ts
   }));
 }
 
@@ -188,18 +192,22 @@ async function takeOrder(idx) {
   const list = getTrackedList();
   if (list.some(t => t.sym === o.sym)) return;
   const entryTs = d.closed.bar_close_ms || Date.now();
+  const riskUsd = o.risk_usd || d.risk_usd || 18.75;
   const item = {
     id: `${o.sym}_${entryTs}`,
     sym: o.sym, coin: o.coin, side: o.side,
-    entry: o.entry, sl: o.sl, tp: o.tp, entry_ts: entryTs
+    entry: o.entry, sl: o.sl, tp: o.tp, risk_usd: riskUsd, entry_ts: entryTs
   };
   const next = [...list, item];
   d.active_trades = [...(d.active_trades || []), {
-    ...item, entry_str: o.entry_str, sl_str: o.sl_str, tp_str: o.tp_str,
-    age_h: 0, hours_left: 48, pnl_pct: o.drift_pct || 0, user_tracked: true
+    ...item, entry_str: o.entry_str, live_str: o.live_str || o.entry_str,
+    sl_str: o.sl_str, tp_str: o.tp_str, sl_pct: o.sl_pct || 2.5,
+    age_h: 0, hours_left: 48, pnl_pct: o.drift_pct || 0, pnl_usd: 0, user_tracked: true
   }];
   d.closed.orders = d.closed.orders.filter(x => x.sym !== o.sym);
-  d.slots_left = Math.max(0, (d.max_slots || 4) - (d.active_trades.length + (d.expired_48h || []).filter(x => x.user_tracked).length));
+  const used = d.active_trades.length + (d.expired_48h || []).filter(x => x.user_tracked).length;
+  d.slots_left = Math.max(0, (d.max_slots || 4) - used);
+  d.open_risk_usd = +(used * riskUsd).toFixed(2);
   d.user_full = !!d.user_full_manual || d.slots_left === 0;
   render();
   try { await saveControl(d.user_full_manual, next); } catch (_) {}
@@ -211,7 +219,10 @@ async function closeTracked(tid) {
   const next = getTrackedList().filter(t => t.id !== tid);
   d.active_trades = (d.active_trades || []).filter(t => t.id !== tid);
   d.expired_48h = (d.expired_48h || []).filter(t => t.id !== tid);
-  d.slots_left = Math.max(0, (d.max_slots || 4) - (d.active_trades.length + d.expired_48h.filter(x => x.user_tracked).length));
+  const allOpen = [...d.active_trades, ...d.expired_48h.filter(x => x.user_tracked)];
+  d.slots_left = Math.max(0, (d.max_slots || 4) - allOpen.length);
+  d.open_risk_usd = +allOpen.reduce((s, t) => s + (t.risk_usd || 18.75), 0).toFixed(2);
+  d.open_pnl_usd = +allOpen.reduce((s, t) => s + (t.pnl_usd || 0), 0).toFixed(2);
   d.user_full = !!d.user_full_manual || d.slots_left === 0;
   render();
   try { await saveControl(d.user_full_manual, next); } catch (_) {}
@@ -224,7 +235,7 @@ function renderCard(o, isClosed, idx) {
   const maxDrift = Math.max(0.35, (o.sl_pct || 2.5) * 0.15);
   const skip = (o.drift_pct > maxDrift) || (o.drift_pct < -1.5);
   const rightMeta = isClosed
-    ? `<div class="chead-r"><span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span><button class="take-btn" onclick="takeOrder(${idx})">+ Take</button></div>`
+    ? `<div class="chead-r"><span class="drift ${skip ? "skip" : "ok"} num">${skip ? "Skip" : "OK"} ${o.drift_pct >= 0 ? "+" : ""}${o.drift_pct}%</span><button class="take-btn" onclick="takeOrder(${idx})">Mark Opened</button></div>`
     : `<span class="drift">Wait :30</span>`;
   return `
     <div class="card">
@@ -254,6 +265,34 @@ function renderCard(o, isClosed, idx) {
     </div>`;
 }
 
+function renderOpenedCard(t, isExp) {
+  const isSh = t.side === "SHORT";
+  const pnlUsd = typeof t.pnl_usd === "number" ? t.pnl_usd : 0;
+  const pnlCls = pnlUsd >= 0 ? "reg-lg" : "reg-sh";
+  const timeCls = isExp ? "exp" : (t.hours_left <= 4 ? "soon" : "");
+  const timeTxt = isExp ? `48h expired (${Math.round(t.age_h || 48)}h) · Close now` : `${t.hours_left}h left to 48h close`;
+  return `
+    <div class="card" style="${isExp ? "border:1px solid #5a262b;background:#1c1618;" : ""}">
+      <div class="chead" style="margin-bottom:6px">
+        <div class="coin-wrap">
+          <span class="coin">${t.coin}</span>
+          <span class="${isSh ? "side-sh" : "side-lg"}">${t.side}</span>
+          <span class="entry-px num">${t.live_str || t.entry_str}</span>
+        </div>
+        <span class="num ${pnlCls}" style="font-size:13px">${pnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlUsd).toFixed(2)} (${t.pnl_pct >= 0 ? "+" : ""}${t.pnl_pct}%)</span>
+      </div>
+      <div class="open-meta">
+        <div class="om-box"><div class="lbl">Entry</div><div class="val num">${t.entry_str}</div></div>
+        <div class="om-box tp"><div class="lbl">Take Profit</div><div class="val num">${t.tp_str}</div></div>
+        <div class="om-box sl"><div class="lbl">Stop Loss</div><div class="val num">${t.sl_str}</div></div>
+      </div>
+      <div class="open-foot">
+        <span class="act-time num ${timeCls}">${timeTxt}</span>
+        <button class="act-x" onclick="closeTracked('${t.id}')">Mark Closed</button>
+      </div>
+    </div>`;
+}
+
 function render() {
   const d = LAST_DATA;
   if (!d) return;
@@ -268,9 +307,10 @@ function render() {
   const maxSlots = d.max_slots || 4;
   const activeTrades = Array.isArray(d.active_trades) ? d.active_trades : [];
   const exp48 = Array.isArray(d.expired_48h) ? d.expired_48h : [];
+  const userExp = exp48.filter(x => x.user_tracked);
   const userFull = !!d.user_full;
   const dailyPaused = !!d.daily_paused;
-  const usedSlots = activeTrades.length + exp48.filter(x => x.user_tracked).length;
+  const usedSlots = activeTrades.length + userExp.length;
   const slotBtn = document.getElementById("btnSlot");
   if (slotBtn && !slotBtn.dataset.busy) {
     slotBtn.textContent = userFull ? `${Math.max(usedSlots, maxSlots)}/${maxSlots} Muted` : (usedSlots > 0 ? `${usedSlots}/${maxSlots} Open` : "Flat");
@@ -282,50 +322,50 @@ function render() {
   const upOrders = (!userFull && !dailyPaused && slotsLeft > 0 && Array.isArray(dv.orders)) ? dv.orders.slice(0, slotsLeft) : [];
   const watchlist = Array.isArray(dv.watchlist) ? dv.watchlist.slice(0, 6) : [];
 
-  const liveBadge = liveOrders.length + exp48.length;
-  document.getElementById("cntLive").textContent = liveBadge ? String(liveBadge) : "";
+  document.getElementById("cntLive").textContent = liveOrders.length ? String(liveOrders.length) : "";
+  document.getElementById("cntOpen").textContent = usedSlots ? String(usedSlots) : "";
   document.getElementById("cntUp").textContent = upOrders.length ? String(upOrders.length) : "";
 
   let html = "";
+  if (exp48.length && TAB !== "open") {
+    html += `
+      <div class="close-card">
+        <div class="close-head">
+          <span class="close-title">Close at market · 48h expired</span>
+          <span class="close-sub">Rings hourly until closed</span>
+        </div>
+        <div class="close-coins">
+          ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}${x.age_h ? " · " + Math.round(x.age_h) + "h" : ""}</span>${x.user_tracked ? `<button class="close-ack" onclick="closeTracked('${x.id}')">Closed</button>` : ""}</span>`).join("")}
+        </div>
+      </div>`;
+  }
+
   if (TAB === "live") {
-    if (exp48.length) {
-      html += `
-        <div class="close-card">
-          <div class="close-head">
-            <span class="close-title">Close at market · 48h expired</span>
-            <span class="close-sub">Rings hourly until closed</span>
-          </div>
-          <div class="close-coins">
-            ${exp48.map(x => `<span class="close-pill">${x.coin}<span>${x.side}${x.age_h ? " · " + Math.round(x.age_h) + "h" : ""}</span>${x.user_tracked ? `<button class="close-ack" onclick="closeTracked('${x.id}')">Closed</button>` : ""}</span>`).join("")}
-          </div>
-        </div>`;
-    }
-    if (activeTrades.length) {
-      html += `
-        <div class="act-card">
-          <div class="act-head"><span>Active Trades (${usedSlots}/${maxSlots})</span><span>Auto TP/SL + 48h call</span></div>
-          <div class="act-list">
-            ${activeTrades.map(t => {
-              const pnlCls = t.pnl_pct >= 0 ? "reg-lg" : "reg-sh";
-              const soon = t.hours_left <= 4;
-              return `<div class="act-row">
-                <div class="act-left"><b style="color:#fff">${t.coin}</b><span class="${t.side === "SHORT" ? "side-sh" : "side-lg"}">${t.side}</span><span class="num ${pnlCls}">${t.pnl_pct >= 0 ? "+" : ""}${t.pnl_pct}%</span></div>
-                <div class="act-right"><span class="act-time num ${soon ? "soon" : ""}">${t.hours_left}h left</span><button class="act-x" onclick="closeTracked('${t.id}')">Close</button></div>
-              </div>`;
-            }).join("")}
-          </div>
-        </div>`;
-    }
     if (liveOrders.length) {
       html += liveOrders.map((o, i) => renderCard(o, true, i)).join("");
     } else if (!exp48.length) {
       if (dailyPaused) {
         html += `<div class="empty"><b>Paused for today (2 SLs hit)</b>Resumes at 06:00 IST tomorrow</div>`;
       } else if (userFull) {
-        html += `<div class="empty"><b>${maxSlots}/${maxSlots} Full · Calls muted</b>Auto-unmutes on TP/SL or tap Close above</div>`;
+        html += `<div class="empty"><b>${maxSlots}/${maxSlots} Full · Calls muted</b>Check Opened tab or wait for TP/SL</div>`;
       } else {
         html += `<div class="empty"><b>No live trades</b>Next check at ${dv.bar_close_ist || ":30 IST"}</div>`;
       }
+    }
+  } else if (TAB === "open") {
+    const riskTot = typeof d.open_risk_usd === "number" ? d.open_risk_usd : (usedSlots * (d.risk_usd || 18.75));
+    const pnlTot = typeof d.open_pnl_usd === "number" ? d.open_pnl_usd : 0;
+    const pnlCls = pnlTot >= 0 ? "reg-lg" : "reg-sh";
+    if (usedSlots > 0) {
+      html += `
+        <div class="sum-bar num">
+          <div>Slots <b>${usedSlots}/${maxSlots}</b> · Risk <b>$${riskTot.toFixed(0)}</b></div>
+          <div>Est. PnL <span class="${pnlCls}">${pnlTot >= 0 ? "+" : "-"}$${Math.abs(pnlTot).toFixed(2)}</span></div>
+        </div>`;
+      html += userExp.map(t => renderOpenedCard(t, true)).join("");
+      html += activeTrades.map(t => renderOpenedCard(t, false)).join("");
+    } else {
+      html += `<div class="empty"><b>No opened orders</b>Tap "Mark Opened" on Live trades after placing them</div>`;
     }
   } else {
     if (upOrders.length) {
@@ -337,7 +377,7 @@ function render() {
           <div class="num" style="color:#8b929e">${w.trigger_str} (${w.dist_pct}%)</div>
         </div>`).join("") + `</div>`;
     } else {
-      html = `<div class="empty"><b>Nothing upcoming</b>Market in standby</div>`;
+      html += `<div class="empty"><b>Nothing upcoming</b>Market in standby</div>`;
     }
   }
   document.getElementById("content").innerHTML = html;
@@ -352,18 +392,16 @@ async function poll(force) {
   } catch (_) {}
 }
 
-document.getElementById("tabLive").onclick = () => {
-  TAB = "live";
-  document.getElementById("tabLive").classList.add("on");
-  document.getElementById("tabUp").classList.remove("on");
+function setTab(t) {
+  TAB = t;
+  document.getElementById("tabLive").classList.toggle("on", t === "live");
+  document.getElementById("tabOpen").classList.toggle("on", t === "open");
+  document.getElementById("tabUp").classList.toggle("on", t === "up");
   render();
-};
-document.getElementById("tabUp").onclick = () => {
-  TAB = "up";
-  document.getElementById("tabUp").classList.add("on");
-  document.getElementById("tabLive").classList.remove("on");
-  render();
-};
+}
+document.getElementById("tabLive").onclick = () => setTab("live");
+document.getElementById("tabOpen").onclick = () => setTab("open");
+document.getElementById("tabUp").onclick = () => setTab("up");
 document.getElementById("btnSlot").onclick = async () => {
   if (!LAST_DATA || !LAST_DATA.slotControlUrl) return;
   const btn = document.getElementById("btnSlot");
