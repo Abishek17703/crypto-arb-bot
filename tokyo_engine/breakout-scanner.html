@@ -244,11 +244,11 @@ function renderCard(o, isClosed, idx) {
         <button class="tile" onclick="copyTile(this,'${qty}','Qty')">
           <div class="lbl">Quantity</div><div class="val num">${qty}</div>
         </button>
-        <button class="tile sl" onclick="copyTile(this,'${o.sl_str}','SL')">
-          <div class="lbl">Stop Loss</div><div class="val num">${o.sl_str}</div>
-        </button>
         <button class="tile tp" onclick="copyTile(this,'${o.tp_str}','TP')">
           <div class="lbl">Take Profit</div><div class="val num">${o.tp_str}</div>
+        </button>
+        <button class="tile sl" onclick="copyTile(this,'${o.sl_str}','SL')">
+          <div class="lbl">Stop Loss</div><div class="val num">${o.sl_str}</div>
         </button>
       </div>
     </div>`;
