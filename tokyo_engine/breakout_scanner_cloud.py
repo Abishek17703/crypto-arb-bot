@@ -665,10 +665,21 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
 
 
 def publish_s3(payload: dict):
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     tmp = LOCAL_OUT + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, separators=(",", ":"))
+    with open(tmp, "wb") as f:
+        f.write(body)
     os.replace(tmp, LOCAL_OUT)
+    s3 = get_s3()
+    if s3 is not None:
+        s3.put_object(
+            Bucket=BUCKET,
+            Key=S3_KEY,
+            Body=body,
+            ContentType="application/json",
+            CacheControl="no-store, no-cache, must-revalidate, max-age=0",
+        )
+        return
     subprocess.run(
         [
             "aws", "s3", "cp", LOCAL_OUT, f"s3://{BUCKET}/{S3_KEY}",
@@ -677,7 +688,7 @@ def publish_s3(payload: dict):
             "--cache-control", "no-store, no-cache, must-revalidate, max-age=0",
             "--quiet",
         ],
-        timeout=15,
+        timeout=25,
         check=True,
     )
 
