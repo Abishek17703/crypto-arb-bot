@@ -23,6 +23,9 @@ CONTROL_KEY = "breakout-slot-control.json"
 LOCAL_OUT = "/tmp/breakout-scanner-live.json"
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# Master kill-switch (True = silence 100% of calls & alerts indefinitely until turned back on)
+MASTER_PAUSE = True
+
 # Blind-verified Fast-Eval Sweet Spot: 3 slots x $44 = $132 max batch risk on $5K Turbo eval (switch to 4 x $22.50 once funded)
 MAX_SLOTS = 3
 RISK_PER_TRADE_USD = 44.0
@@ -51,7 +54,7 @@ def get_s3():
 
 def get_control_put_url() -> str:
     now = time.time()
-    if _PRESIGN_CACHE["url"] and now < _PRESIGN_CACHE["exp"] - 3600:
+    if _PRESIGN_CACHE["url"] and now < _PRESIGN_CACHE["exp"]:
         return _PRESIGN_CACHE["url"]
     s3 = get_s3()
     if s3 is None:
@@ -60,10 +63,10 @@ def get_control_put_url() -> str:
         url = s3.generate_presigned_url(
             "put_object",
             Params={"Bucket": BUCKET, "Key": CONTROL_KEY, "ContentType": "text/plain"},
-            ExpiresIn=604800,
+            ExpiresIn=10800,
         )
         _PRESIGN_CACHE["url"] = url
-        _PRESIGN_CACHE["exp"] = now + 604800
+        _PRESIGN_CACHE["exp"] = now + 1800
         return url
     except Exception:
         return ""
@@ -71,7 +74,7 @@ def get_control_put_url() -> str:
 
 def read_slot_control() -> dict:
     """Read user's 1-tap Flat/Full toggle + tracked live trades from S3."""
-    default = {"full": False, "ts": 0, "trades": []}
+    default = {"full": False, "paused": False, "ts": 0, "trades": []}
     s3 = get_s3()
     if s3 is not None:
         try:
@@ -79,9 +82,10 @@ def read_slot_control() -> dict:
             d = json.loads(obj["Body"].read().decode("utf-8"))
             if isinstance(d, dict):
                 now_ms = int(time.time() * 1000)
-                full = bool(d.get("full", False))
+                paused = bool(d.get("paused", False))
+                full = True if paused else bool(d.get("full", False))
                 ts = int(d.get("ts", 0))
-                if full and ts > 0 and (now_ms - ts) > 48 * 3_600_000:
+                if (not paused) and full and ts > 0 and (now_ms - ts) > 48 * 3_600_000:
                     full = False
                 raw_tr = d.get("trades", [])
                 trades = []
@@ -93,7 +97,7 @@ def read_slot_control() -> dict:
                         if not tr.get("sym") or ets <= 0 or (now_ms - ets) > 7 * 86_400_000:
                             continue
                         trades.append(tr)
-                return {"full": full, "ts": ts, "trades": trades}
+                return {"full": full, "paused": paused, "ts": ts, "trades": trades}
         except Exception:
             pass
     return default
@@ -448,7 +452,8 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     now_sec = int(time.time())
     now_ms = now_sec * 1000
     ctrl = read_slot_control()
-    user_full_manual = bool(ctrl.get("full", False))
+    master_paused = MASTER_PAUSE or bool(ctrl.get("paused", False))
+    user_full_manual = True if master_paused else bool(ctrl.get("full", False))
     open_tracked, sim_expired_48h, sim_sl_today = track_history(btc_ks, raw_map, ema_map, int(ctrl.get("ts", 0)))
 
     def build_view(offset: int, held_syms_f: set, slots_left_f: int) -> dict:
@@ -543,7 +548,7 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     user_full = user_full_manual or (slots_left == 0)
     today_sl_count = user_sl_today if (has_user_today or active_count > 0) else sim_sl_today
     daily_paused = (today_sl_count >= 2)
-    expired_48h = user_expired if user_expired else (sim_expired_48h if active_count == 0 else [])
+    expired_48h = [] if master_paused else (user_expired if user_expired else (sim_expired_48h if active_count == 0 else []))
 
     sec_into_hr = now_sec % 3600
     secs_to_close = 3600 - sec_into_hr
@@ -560,7 +565,9 @@ def scan_once(risk_usd: float = RISK_PER_TRADE_USD) -> dict:
     # 1) User-tracked 24h/48h expired or OPP_BO_FLIP trades ALWAYS ring immediately & re-ring hourly until marked Closed!
     # 2) New confirmed entries & 1-min warnings ring only when slots are free and not paused.
     alert_event = None
-    if user_expired:
+    if master_paused:
+        alert_event = None
+    elif user_expired:
         exp_coins = sorted(x["coin"] for x in user_expired)
         exp_txt = ", ".join(exp_coins)
         has_flip = any(x.get("reason") == "OPP_BO_FLIP" for x in user_expired)
